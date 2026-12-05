@@ -14,7 +14,7 @@ matches in five dependency groups. The pinned audit repair uses:
 | Group | Pin | Scope and source |
 |---|---|---|
 | Black | 26.10.1 | Development formatter; [upstream advisory](https://github.com/psf/black/security/advisories/GHSA-cg8m-r9f2-5wm2) |
-| filelock | 4.2.1 | Transitive locking library; [upstream fixes](https://github.com/tox-dev/filelock/releases/tag/4.2.1) |
+| filelock | 4.3.3 | Transitive locking library; [upstream fixes](https://github.com/tox-dev/filelock/releases/tag/4.3.3) |
 | OpenTelemetry | API/SDK/exporters 1.45.1, semantic conventions and shared transports 0.66b1 | Keep the coupled family aligned; [API advisory](https://github.com/open-telemetry/opentelemetry-python/security/advisories/GHSA-xcq7-p3pf-p88h) |
 | pypdf | 6.21.2 | Development PDF assertions; [upstream security release](https://github.com/py-pdf/pypdf/releases/tag/6.21.2) |
 | setuptools | 84.1.0 | Constraints, Docker build/bootstrap and verification/release bootstrap; [upstream advisory](https://github.com/pypa/setuptools/security/advisories/GHSA-xmj3-9gf7-h52w) |
