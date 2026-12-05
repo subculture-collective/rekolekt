@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  TARGET: onnwee@100.77.128.80
+  TARGET: ${{ secrets.DEPLOY_TARGET }}
   DEPLOY_REVISION: ${{ github.sha }}
 
 jobs:
@@ -70,11 +70,43 @@ jobs:
           set -euo pipefail
           test -n "$DEPLOY_KEY"
           test -n "$DEPLOY_KNOWN_HOSTS"
+          test -n "$TARGET"
+          # Mask the bare host too: ssh errors print it without the user part.
+          echo "::add-mask::${TARGET#*@}"
           umask 077
           mkdir -p "$RUNNER_TEMP/deploy"
           printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/deploy/key"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/deploy/known_hosts"
+      - name: Reuse an already accepted landing artifact
+        id: artifact
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$DEPLOY_REVISION"
+          d="$RUNNER_TEMP/deploy"
+          ssh_args=(-F /dev/null -i "$d/key" -o ControlPath=none -o ControlMaster=no -o BatchMode=yes -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ConnectTimeout=15 "$TARGET")
+          # The receiver deploys only Gitea's current main. Kvant copies GitHub
+          # to Gitea every minute, so wait while the revision has not arrived.
+          for attempt in $(seq 1 20); do
+            # shellcheck disable=SC2029
+            if ssh "${ssh_args[@]}" "artifact $DEPLOY_REVISION rekolekt-landing" > "$d/artifact.json" 2> "$d/err"; then break; fi
+            if grep -q "no longer the current main" "$d/err" && [ "$attempt" -lt 20 ]; then
+              echo "Gitea has not received $DEPLOY_REVISION yet; waiting 30 s ($attempt/20)"; sleep 30; continue
+            fi
+            cat "$d/err" >&2; exit 1
+          done
+          python3 - "$d/artifact.json" "$GITHUB_OUTPUT" <<'PYCODE'
+          import json, re, sys
+          from pathlib import Path
+          info = json.loads(Path(sys.argv[1]).read_text())
+          available = info.get("available") is True
+          if available:
+              assert re.fullmatch(r"[0-9a-f]{64}", info.get("html_sha256", ""))
+          with Path(sys.argv[2]).open("a") as output:
+              output.write("available=" + str(available).lower() + "\n")
+          PYCODE
       - name: Build deployable images from the verified revision
+        if: steps.artifact.outputs.available != 'true'
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$DEPLOY_REVISION"
@@ -83,7 +115,9 @@ jobs:
           docker build --label "org.opencontainers.image.revision=$DEPLOY_REVISION" \
             --label "org.opencontainers.image.source=https://git.subcult.tv/subculture-collective/rekolekt" \
             -t "$image" landing
-      - name: Deploy the built image and verify the live site
+      - name: Deploy the accepted image and verify the live site
+        env:
+          REUSE_ARTIFACT: ${{ steps.artifact.outputs.available }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$DEPLOY_REVISION"
@@ -92,19 +126,18 @@ jobs:
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ConnectTimeout=15 "$TARGET")
           ssh "${ssh_args[@]}" status
           image="fleet-deploy/rekolekt/rekolekt-landing:$DEPLOY_REVISION"
-          # The receiver deploys only Gitea's current main. Kvant copies GitHub
-          # to Gitea every minute, so wait while the revision has not arrived.
-          for attempt in $(seq 1 20); do
+          if [[ "$REUSE_ARTIFACT" != true ]]; then
+            # The artifact step already waited for Gitea's main to reach this revision.
             # shellcheck disable=SC2029
-            if docker save "$image" | ssh "${ssh_args[@]}" "receive $DEPLOY_REVISION rekolekt-landing" 2> "$d/err"; then break; fi
-            if grep -q "no longer the current main" "$d/err" && [ "$attempt" -lt 20 ]; then
-              echo "Gitea has not received $DEPLOY_REVISION yet; waiting 30 s ($attempt/20)"; sleep 30; continue
-            fi
-            cat "$d/err" >&2; exit 1
-          done
+            docker save "$image" | ssh "${ssh_args[@]}" "receive $DEPLOY_REVISION rekolekt-landing"
+          fi
           # shellcheck disable=SC2029
           ssh "${ssh_args[@]}" "deploy $DEPLOY_REVISION"
-          expected=$(docker run --rm --entrypoint /bin/cat "$image" /srv/index.html | sha256sum | cut -d' ' -f1)
+          # Compare the live page with the receiver's record of the accepted image, which a reused run never built here.
+          # shellcheck disable=SC2029
+          ssh "${ssh_args[@]}" "artifact $DEPLOY_REVISION rekolekt-landing" > "$d/accepted.json"
+          expected=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["html_sha256"])' "$d/accepted.json")
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
           curl --fail --silent --show-error --retry 4 --retry-all-errors \
             --max-time 30 https://rekolekt.subcult.tv/ > "$d/live.html"
           actual=$(sha256sum "$d/live.html" | cut -d' ' -f1)
