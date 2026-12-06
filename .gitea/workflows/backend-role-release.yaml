@@ -22,7 +22,10 @@ permissions:
 jobs:
   backend-image:
     timeout-minutes: 120
-    runs-on: switchyard-production
+    # Almaz's runner (almaz-docker-01) sits beside Gitea, so the push below can
+    # reach the registry directly. It lost the switchyard-production label when
+    # Switchyard was retired on 2026-11-14 and now advertises only almaz.
+    runs-on: almaz
     steps:
       - name: Authorize selective application release
         env:
