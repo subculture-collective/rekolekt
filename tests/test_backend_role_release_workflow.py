@@ -41,7 +41,7 @@ def test_selected_digest_is_scanned_signed_attested_and_uploaded():
     source = WORKFLOW.read_text(encoding="utf-8")
 
     workflow = yaml.safe_load(source)
-    assert workflow["jobs"]["backend-image"]["runs-on"] == "switchyard-production"
+    assert workflow["jobs"]["backend-image"]["runs-on"] == "almaz"
     assert "--severity CRITICAL,HIGH --pkg-types library --exit-code 1" in source
     assert 'docker push "$IMAGE:$TAG"' not in source
     assert "quay.io/skopeo/stable@sha256:47853bb9fb24202af9110531ebd6e43c5f97701254ca290596640290d17942f4" in source

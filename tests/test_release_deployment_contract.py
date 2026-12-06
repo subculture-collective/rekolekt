@@ -1353,7 +1353,7 @@ def test_release_workflow_contracts() -> None:
     assert "PyPDF2" not in dev_requirements
     images = job_section("images")
     release = job_section("release")
-    assert re.search(r"^    runs-on: switchyard-production$", images, flags=re.MULTILINE)
+    assert re.search(r"^    runs-on: almaz$", images, flags=re.MULTILINE)
     assert re.search(r"^    needs: verify$", images, flags=re.MULTILINE)
     for name, job in (("images", images),):
         strategy = re.search(
