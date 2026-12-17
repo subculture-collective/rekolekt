@@ -143,5 +143,6 @@ websockets==15.0.1
 wheel==0.47.0
 wrapt==2.2.2
 yarl==1.25.1
-yt-dlp==2026.7.4
+yt-dlp==2026.12.12
+yt-dlp-ejs==0.9.0
 zipp==3.23.0
