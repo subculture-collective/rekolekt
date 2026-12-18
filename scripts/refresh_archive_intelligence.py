@@ -36,8 +36,11 @@ def main() -> None:
     print("archive intelligence refreshed: " + " ".join(f"{key}={value}" for key, value in sorted(stats.items())))
     started = monotonic()
     with session_scope() as db:
-        connections = refresh_subject_connections(db)
-    print(f"subject connections refreshed: rows={connections} seconds={monotonic() - started:.2f}")
+        connections = refresh_subject_connections(db, only_if_due=True)
+    if connections is None:
+        print("subject connections skipped: snapshot less than 24 hours old")
+    else:
+        print(f"subject connections refreshed: rows={connections} seconds={monotonic() - started:.2f}")
     # Topic pages run the slowest searches; serve them from a warm cache.
     try:
         with session_scope() as db:

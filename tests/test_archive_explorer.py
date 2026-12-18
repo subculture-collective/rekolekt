@@ -49,7 +49,9 @@ def test_canonical_subject_coverage_and_adjacent_connections(db_session, client)
         WHERE t.video_id=:first""")
     # The main response works even before the first successful snapshot.
     assert read("example-guest").related == []
-    assert refresh_subject_connections(db) == 2
+    assert refresh_subject_connections(db, only_if_due=True) == 2
+    assert db.scalar(text("SHOW statement_timeout")) == "2min"
+    assert refresh_subject_connections(db, only_if_due=True) is None
     for key in ("past-name", "G. Example", "Example Guest"):
         result = read(key)
         assert result.slug == "example-guest"
@@ -75,7 +77,9 @@ def test_canonical_subject_coverage_and_adjacent_connections(db_session, client)
     run("""INSERT INTO archive_label_feedback(label_id,action,created_at)
            VALUES (:old,'editorial_moderate',now())""")
     assert read("past-name").related == []
-    assert refresh_subject_connections(db) == 2
+    assert refresh_subject_connections(db, only_if_due=True) is None
+    run("UPDATE archive_subject_connections SET refreshed_at=now()-interval '25 hours'")
+    assert refresh_subject_connections(db, only_if_due=True) == 2
     assert len(read("past-name").related) == 1
     with pytest.raises(NotFoundError):
         read("hidden")

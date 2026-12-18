@@ -8,6 +8,8 @@ from .transcript_selection import CAPTION_SEGMENT_SQL
 
 # Resolve published families once. Collapse repeated mentions before pairing
 # labels, then count each recording once even if a pair shares many windows.
+# OFFSET 0 keeps the archive-wide scan independent of the video join. Without
+# it PostgreSQL can do thousands of random bitmap scans, one per recording.
 _BUILD = f"""
     WITH RECURSIVE roots(id,slug) AS MATERIALIZED (
         SELECT l.id,l.slug FROM archive_labels l WHERE {PUBLIC_LABEL}
@@ -24,8 +26,8 @@ _BUILD = f"""
         WHERE v.broadcast_kind<>'no_stream' AND v.youtube_id<>'' AND v.duration_seconds>0
           AND (EXISTS (SELECT FROM segments s WHERE s.video_id=v.id) OR EXISTS ({CAPTION_SEGMENT_SQL}))
     ), buckets AS (
-        SELECT a.video_id,a.start_ms / 600000 AS bucket,array_agg(DISTINCT f.root) AS subjects
-        FROM archive_label_assignments a
+        SELECT a.video_id,a.start_ms / 600000 AS bucket,array_agg(DISTINCT f.root ORDER BY f.root) AS subjects
+        FROM (SELECT * FROM archive_label_assignments OFFSET 0) a
         JOIN family f ON f.id=a.label_id JOIN eligible v ON v.id=a.video_id
         WHERE a.start_ms>=0 AND a.start_ms<v.duration_seconds*1000 AND a.end_ms>a.start_ms
           AND {PUBLIC_ASSIGNMENT}
@@ -34,10 +36,12 @@ _BUILD = f"""
                 AND c.status='published' AND c.start_ms<=a.start_ms AND c.end_ms>a.start_ms))
         GROUP BY a.video_id,a.start_ms / 600000
     ), pairs AS (
-        SELECT x.id AS a,y.id AS b,count(DISTINCT video_id) AS recordings
-        FROM buckets CROSS JOIN LATERAL unnest(subjects) x(id)
-                     CROSS JOIN LATERAL unnest(subjects) y(id)
-        WHERE x.id<y.id GROUP BY x.id,y.id
+        SELECT a,b,count(*) AS recordings
+        FROM (
+            SELECT DISTINCT video_id,x.id AS a,y.id AS b
+            FROM buckets CROSS JOIN LATERAL unnest(subjects) WITH ORDINALITY x(id,pos)
+                         CROSS JOIN LATERAL unnest(subjects[x.pos+1:]) y(id)
+        ) per_video GROUP BY a,b
     ), directed AS (
         SELECT a AS subject_id,b AS related_id,recordings FROM pairs
         UNION ALL SELECT b,a,recordings FROM pairs
@@ -54,10 +58,16 @@ _BUILD = f"""
 """
 
 
-def refresh_subject_connections(db) -> int:
+def refresh_subject_connections(db, *, only_if_due: bool = False) -> int | None:
     # One transaction. Readers retain the previous snapshot until commit, even
     # if a replacement fails. Serialize refreshes without blocking SELECTs.
+    db.execute(text("SET LOCAL lock_timeout = '2s'"))
+    db.execute(text("SET LOCAL statement_timeout = '120s'"))
     db.execute(text("LOCK TABLE archive_subject_connections IN SHARE ROW EXCLUSIVE MODE"))
+    if only_if_due and db.scalar(
+        text("SELECT 1 FROM archive_subject_connections WHERE refreshed_at > now() - interval '24 hours' LIMIT 1")
+    ):
+        return None
     db.execute(text("DELETE FROM archive_subject_connections"))
     return int(db.execute(text(_BUILD)).rowcount)
 
