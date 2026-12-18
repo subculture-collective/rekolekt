@@ -276,7 +276,8 @@ def test_search_best_builds_expected_sql_and_preserves_source():
     assert "JOIN LATERAL" in sql
     assert "WHERE v.title ILIKE :title_q" in sql
     assert "ORDER BY duration_seconds ASC NULLS LAST, start_ms ASC" in sql
-    assert "WITH native_text_hits AS (" in sql
+    assert "WITH matching_titles AS MATERIALIZED (" in sql
+    assert "native_text_hits AS (" in sql
     assert "youtube_title_hits AS (" in sql
     assert db.calls[0]["params"]["branch_limit"] == 8
     assert db.calls[0]["params"]["headline_options"] == POSTGRES_HEADLINE_OPTIONS
@@ -413,7 +414,26 @@ def _common_query_tables(db_session):
         db_session.execute(text(sql))
 
 
-def test_very_common_query_ranks_only_the_newest_videos(db_session, monkeypatch):
+@pytest.mark.parametrize("mode", ["topic", "exact_phrase", "whole_word"])
+def test_best_search_only_counts_youtube_id_as_a_caption_title(db_session, mode):
+    _common_query_tables(db_session)
+    db_session.execute(text("UPDATE videos SET youtube_id = 'going' WHERE id = 'native_old'"))
+    db_session.execute(text("UPDATE videos SET youtube_id = 'going2' WHERE id = 'caption_old'"))
+    db_session.execute(text("UPDATE videos SET title = 'Going home' WHERE id = 'native_new'"))
+
+    rows = SearchRepository().search_best(db_session, q="going", filters={"match_mode": mode})
+    assert sorted((r["video_id"], r["title_match"]) for r in rows) == [
+        ("caption_new", 0),
+        ("caption_old", 1),
+        ("caption_old", 1),
+        ("native_new", 1),
+        ("native_new", 1),
+        ("native_old", 0),
+    ]
+
+
+@pytest.mark.parametrize("multiple", [2, 20])
+def test_very_common_query_ranks_only_the_newest_videos(db_session, monkeypatch, multiple):
     import app.search.segment_repository as repository
 
     _common_query_tables(db_session)
@@ -421,9 +441,9 @@ def test_very_common_query_ranks_only_the_newest_videos(db_session, monkeypatch)
     # The older videos repeat the word, so full ranking puts them first.
     assert repo.search_best(db_session, q="going")[0]["video_id"] in {"native_old", "caption_old"}
 
-    monkeypatch.setattr(repository, "_estimated_matches", lambda *_args: 2 * repository.COMMON_QUERY_MATCHES)
+    monkeypatch.setattr(repository, "_estimated_matches", lambda *_args: multiple * repository.COMMON_QUERY_MATCHES)
     rows = repo.search_best(db_session, q="going")
-    # Two videos per source and twice the threshold: each source ranks its newest video only.
+    # Both scan strategies must rank the same newest video per source.
     assert {row["video_id"] for row in rows} == {"native_new", "caption_new"}
     # Date order and filtered searches keep every match.
     assert {row["video_id"] for row in repo.search_best(db_session, q="going", sort_by="date_desc")} == {
@@ -436,14 +456,28 @@ def test_very_common_query_ranks_only_the_newest_videos(db_session, monkeypatch)
     assert {row["video_id"] for row in filtered} == {"native_old", "native_new", "caption_old", "caption_new"}
 
 
+def test_common_query_chooses_the_scan_per_source(monkeypatch):
+    import app.search.segment_repository as repository
+
+    # Wide native window and narrow caption window on the same request.
+    estimates = iter([30_000, 300_000])
+    monkeypatch.setattr(repository, "_estimated_matches", lambda *_args: next(estimates))
+    db = FakeDB([])
+    SearchRepository().search_best(db, q="going")
+    assert len(db.calls) == 1  # No separate count of videos with segments.
+    sql = str(db.calls[0]["statement"])
+    assert "(s.video_id IN (" in sql
+    assert "ys.youtube_transcript_id = ANY(ARRAY(" in sql
+
+
 def test_rare_query_is_not_capped():
     db = FakeDB([])
     SearchRepository().search_best(db, q="needle")
     statements = [str(call["statement"]) for call in db.calls]
     assert len(statements) == 3
     assert all("EXPLAIN (FORMAT JSON)" in sql for sql in statements[:2])
-    assert ":native_recent_videos" not in statements[-1]
-    assert ":caption_recent_videos" not in statements[-1]
+    assert ":native_estimate" not in statements[-1]
+    assert ":caption_estimate" not in statements[-1]
 
     db = FakeDB([])
     SearchRepository().search_best(db, q="needle", sort_by="date_desc")

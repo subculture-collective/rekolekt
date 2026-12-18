@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import math
 from typing import Any
 from uuid import UUID
 
@@ -147,14 +146,18 @@ def _youtube_branches(q, video_id, filters, params):
 _CAPTION_ONLY_LINE = "NOT ys.overshadowed"
 
 
-def _best_branches(q, video_id, filters, params):
+_NATIVE_TITLE_HIT = "v.id IN (SELECT id FROM matching_titles WHERE by_title)"
+_CAPTION_TITLE_HIT = "v.id IN (SELECT id FROM matching_titles)"
+
+
+def _best_branches(q, video_id, filters, params, *, reuse_titles=False):
     """WHERE clauses for the four best-source branches: native and caption-only videos."""
     native_match, native_highlight, native_rank, title_match = _match_expressions("s", q, filters, params)
     youtube_match, youtube_highlight, youtube_rank, _ = _match_expressions("ys", q, filters, params)
     native_where = [native_match]
-    native_title_where = [title_match]
+    native_title_where = [_NATIVE_TITLE_HIT if reuse_titles else title_match]
     youtube_where = [youtube_match]
-    youtube_title_where = [f"({title_match} OR v.youtube_id ILIKE :title_q)"]
+    youtube_title_where = [_CAPTION_TITLE_HIT if reuse_titles else f"({title_match} OR v.youtube_id ILIKE :title_q)"]
 
     if video_id:
         native_where.append("s.video_id = :vid")
@@ -199,20 +202,32 @@ def _best_branches(q, video_id, filters, params):
 # about this many matches.
 COMMON_QUERY_MATCHES = 20_000
 
-_NEWEST_NATIVE_VIDEOS = """s.video_id = ANY(ARRAY(
-                    SELECT recent.id FROM videos recent
-                    WHERE EXISTS (SELECT 1 FROM segments recent_s WHERE recent_s.video_id = recent.id)
-                    ORDER BY recent.broadcast_date DESC NULLS LAST, recent.id DESC
-                    LIMIT :native_recent_videos
-                ))"""
+_NATIVE_VIDEOS = """SELECT recent.id, recent.broadcast_date, recent.id AS video_id
+                    FROM videos recent
+                    WHERE EXISTS (SELECT 1 FROM segments recent_s WHERE recent_s.video_id = recent.id)"""
 
-_NEWEST_CAPTION_TRANSCRIPTS = """ys.youtube_transcript_id = ANY(ARRAY(
-                    SELECT recent.id FROM youtube_transcripts recent
-                    JOIN videos recent_v ON recent_v.id = recent.video_id
-                    WHERE NOT recent.overshadowed
-                    ORDER BY recent_v.broadcast_date DESC NULLS LAST, recent_v.id DESC
-                    LIMIT :caption_recent_videos
-                ))"""
+_CAPTION_TRANSCRIPTS = """SELECT yt.id, v.broadcast_date, v.id AS video_id
+                    FROM youtube_transcripts yt
+                    JOIN videos v ON v.id = yt.video_id
+                    WHERE NOT yt.overshadowed"""
+
+
+def _recent_filter(column: str, eligible: str, estimate_key: str, params: dict[str, Any]) -> str:
+    # Count and select from the same set so we only probe the segment
+    # index once per video. The fraction and tie-break keep the existing cap.
+    newest = f"""
+                WITH eligible AS MATERIALIZED ({eligible})
+                SELECT id FROM eligible
+                ORDER BY broadcast_date DESC NULLS LAST, video_id DESC
+                LIMIT (SELECT ceil(CAST(count(*) AS numeric) * :match_budget / :{estimate_key}) FROM eligible)
+            """
+    # For narrow windows (roughly a sixth of videos or less), intersect the video and
+    # text indexes to avoid reading hundreds of thousands of matching rows.
+    # For wider windows that intersection scans millions of index entries.
+    # IS TRUE keeps the IN subquery as a hashable filter on the text hits.
+    if params[estimate_key] >= 6 * COMMON_QUERY_MATCHES:
+        return f"{column} = ANY(ARRAY({newest}))"
+    return f"({column} IN ({newest})) IS TRUE"
 
 
 def _estimated_matches(db, from_clause: str, where: list[str], params: dict[str, Any]) -> float:
@@ -228,21 +243,16 @@ def _cap_common_query(db, native_where, youtube_where, params) -> None:
     """Limit each text branch to its newest videos when the query is very common."""
     native_estimate = _estimated_matches(db, "segments s", native_where, params)
     caption_estimate = _estimated_matches(db, "youtube_segments ys", youtube_where, params)
-    if max(native_estimate, caption_estimate) <= COMMON_QUERY_MATCHES:
-        return
-    native_videos, caption_videos = _execute_search(
-        db,
-        """SELECT
-                (SELECT count(*) FROM videos v WHERE EXISTS (SELECT 1 FROM segments s WHERE s.video_id = v.id)),
-                (SELECT count(*) FROM youtube_transcripts yt WHERE NOT yt.overshadowed)""",
-        {},
-    ).one()
+    if native_estimate > COMMON_QUERY_MATCHES or caption_estimate > COMMON_QUERY_MATCHES:
+        params["match_budget"] = COMMON_QUERY_MATCHES
     if native_estimate > COMMON_QUERY_MATCHES:
-        params["native_recent_videos"] = math.ceil(native_videos * COMMON_QUERY_MATCHES / native_estimate)
-        native_where.append(_NEWEST_NATIVE_VIDEOS)
+        params["native_estimate"] = native_estimate
+        native_where.append(_recent_filter("s.video_id", _NATIVE_VIDEOS, "native_estimate", params))
     if caption_estimate > COMMON_QUERY_MATCHES:
-        params["caption_recent_videos"] = math.ceil(caption_videos * COMMON_QUERY_MATCHES / caption_estimate)
-        youtube_where.append(_NEWEST_CAPTION_TRANSCRIPTS)
+        params["caption_estimate"] = caption_estimate
+        youtube_where.append(
+            _recent_filter("ys.youtube_transcript_id", _CAPTION_TRANSCRIPTS, "caption_estimate", params)
+        )
 
 
 _FIRST_NATIVE_SEGMENT = """
@@ -467,9 +477,9 @@ class SearchRepository:
             native_title_where,
             youtube_where,
             youtube_title_where,
-            (native_match, native_highlight, native_rank, title_match),
-            (youtube_match, youtube_highlight, youtube_rank),
-        ) = _best_branches(q, video_id, filters, params)
+            (_, native_highlight, native_rank, title_match),
+            (_, youtube_highlight, youtube_rank),
+        ) = _best_branches(q, video_id, filters, params, reuse_titles=True)
         if sort_by == "relevance" and not video_id and not _video_filter_clauses(filters, {}):
             _cap_common_query(db, native_where, youtube_where, params)
 
@@ -484,20 +494,23 @@ class SearchRepository:
         else:
             order_by = "rank DESC, title_match DESC, start_ms ASC"
 
+        # Test titles per video, then reuse the matching IDs for ranking
+        # and title-only hits. Only captions also match the YouTube ID.
         sql = f"""
-            WITH native_text_hits AS (
+            WITH matching_titles AS MATERIALIZED (
+                SELECT v.id, {title_match} AS by_title
+                FROM videos v
+                WHERE {title_match} OR v.youtube_id ILIKE :title_q
+            ), native_text_hits AS (
                 SELECT
                     s.id,
                     s.video_id,
                     s.start_ms,
                     s.end_ms,
-                    CASE WHEN {native_match}
-                        THEN {native_highlight}
-                        ELSE coalesce(v.title, s.text)
-                    END AS snippet,
+                    {native_highlight} AS snippet,
                     'whisper' AS source,
                     {native_rank} AS rank,
-                    CASE WHEN {title_match} THEN 1 ELSE 0 END AS title_match,
+                    CASE WHEN {_NATIVE_TITLE_HIT} THEN 1 ELSE 0 END AS title_match,
                     v.uploaded_at,
                     v.broadcast_date,
                     v.duration_seconds,
@@ -533,13 +546,10 @@ class SearchRepository:
                     yt.video_id,
                     ys.start_ms,
                     ys.end_ms,
-                    CASE WHEN {youtube_match}
-                        THEN {youtube_highlight}
-                        ELSE coalesce(v.title, ys.text)
-                    END AS snippet,
+                    {youtube_highlight} AS snippet,
                     'youtube' AS source,
                     {youtube_rank} AS rank,
-                    CASE WHEN {title_match} OR v.youtube_id ILIKE :title_q THEN 1 ELSE 0 END AS title_match,
+                    CASE WHEN {_CAPTION_TITLE_HIT} THEN 1 ELSE 0 END AS title_match,
                     v.uploaded_at,
                     v.broadcast_date,
                     v.duration_seconds,
