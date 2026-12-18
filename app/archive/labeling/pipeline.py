@@ -6,7 +6,7 @@ from sqlalchemy import text
 
 from app.archive.entity_sql import LABEL_FAMILY
 from app.archive.public_labels import PUBLIC_LABEL
-from app.archive.transcript_selection import select_preferred_transcript
+from app.archive.transcript_selection import CAPTION_SEGMENT_SQL, select_preferred_transcript
 
 from .extractors import extract_alias_candidates, extract_keyphrase_candidates, extract_title_alias_candidates
 from .normalization import slugify_label
@@ -152,7 +152,7 @@ def pending_canonical_label_videos(
     db: Any, *, limit: int, recent_only: bool = False, video_id: str | None = None
 ) -> list[str]:
     rows = db.execute(
-        text("""
+        text(f"""
             SELECT CAST(v.id AS text)
             FROM videos v
             WHERE (CAST(:video_id AS uuid) IS NULL OR v.id = CAST(:video_id AS uuid))
@@ -161,10 +161,7 @@ def pending_canonical_label_videos(
               AND COALESCE(v.title, '') NOT ILIKE '%NO STREAM TODAY%'
               AND (
                   (v.state = 'completed' AND EXISTS (SELECT 1 FROM segments s WHERE s.video_id = v.id))
-                  OR (v.caption_ingest_state = 'completed' AND EXISTS (
-                      SELECT 1 FROM youtube_transcripts yt
-                      JOIN youtube_segments ys ON ys.youtube_transcript_id = yt.id WHERE yt.video_id = v.id
-                  ))
+                  OR (v.caption_ingest_state = 'completed' AND EXISTS ({CAPTION_SEGMENT_SQL}))
               )
               AND (CAST(:video_id AS uuid) IS NOT NULL OR NOT EXISTS (
                   SELECT 1 FROM archive_extraction_runs r WHERE r.video_id = v.id

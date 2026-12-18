@@ -6,6 +6,16 @@ from typing import Any, Literal, Sequence
 
 TranscriptSource = Literal["whisper", "youtube"]
 
+# Correlate to videos v. A plain join inside EXISTS can scan the entire caption
+# table per video. Stop at the first indexed segment of each transcript.
+CAPTION_SEGMENT_SQL = """
+    SELECT 1 FROM youtube_transcripts yt
+    CROSS JOIN LATERAL (
+        SELECT 1 FROM youtube_segments ys WHERE ys.youtube_transcript_id=yt.id LIMIT 1
+    ) segment
+    WHERE yt.video_id=v.id
+"""
+
 
 @dataclass(frozen=True)
 class TranscriptSourceQuality:
