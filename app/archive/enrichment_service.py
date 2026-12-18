@@ -13,6 +13,8 @@ from .enrichment_exporter import export_enrichment_input
 from .enrichment_preflight import validate_enrichment_input
 from .enrichment_queue import OWNER_LOCK
 from .enrichment_runner import EpisodeInput
+from .free_providers import FreeUnavailable
+from .free_routing import FREE_MODEL, FreeRouter, chapter_routes, clear_windows, validate_free_config
 from .labeling.normalization import folded_term_spans, folded_terms, slugify_label
 from .labeling.quality import assess_label_quality
 from .labeling.repository import (
@@ -465,9 +467,11 @@ def _generate_configured_episode(episode: EpisodeInput, config: Any) -> OpenRout
             defer_category_sustained_validation=True,
         )
 
+    free = getattr(config, "ARCHIVE_ENRICHMENT_PROVIDER", "openrouter") == "free"
+    generate = FreeRouter(config, chapter_routes(config)).generate if free else generate_window
     return generate_hierarchical_openrouter_enrichment(
         episode,
-        generate_window=generate_window,
+        generate_window=generate,
         max_window_ms=int(config.ARCHIVE_ENRICHMENT_MAX_WINDOW_MINUTES * 60_000),
         max_cost_usd=float(config.ARCHIVE_ENRICHMENT_MAX_COST_USD_PER_VIDEO),
     )
@@ -476,6 +480,13 @@ def _generate_configured_episode(episode: EpisodeInput, config: Any) -> OpenRout
 def _validate_runtime_config(config: Any) -> None:
     if not config.ARCHIVE_ENRICHMENT_ENABLED:
         raise ValueError("archive enrichment is disabled")
+    if config.ARCHIVE_ENRICHMENT_PROVIDER == "free":
+        validate_free_config(config)
+        if config.ARCHIVE_ENRICHMENT_PUBLISH:
+            raise ValueError("model enrichment may only write review candidates")
+        return
+    if config.ARCHIVE_ENRICHMENT_MODEL == FREE_MODEL:
+        raise ValueError("free-v1 requires the free provider")
     if config.ARCHIVE_ENRICHMENT_PROVIDER != "openrouter":
         raise ValueError("archive enrichment provider must be openrouter")
     if config.ARCHIVE_ENRICHMENT_PUBLISH:
@@ -512,7 +523,7 @@ def enrich_video_candidates(
         require_pristine_video(db, video_id)
     packet = deps.export_input(
         db,
-        pipeline_version=f"openrouter:{config.ARCHIVE_ENRICHMENT_MODEL}",
+        pipeline_version=f"{config.ARCHIVE_ENRICHMENT_PROVIDER}:{config.ARCHIVE_ENRICHMENT_MODEL}",
         sample_size=1,
         candidate_limit=1,
         video_ids=[video_id],
@@ -533,12 +544,19 @@ def enrich_video_candidates(
 
     try:
         result = generate_episode(episode, config)
+        if config.ARCHIVE_ENRICHMENT_PROVIDER == "free" and result.cost_usd != 0:
+            raise RuntimeError("free inference reported a charge")
         validate_generated_candidates(episode, result, config)
         if result.cost_usd > config.ARCHIVE_ENRICHMENT_MAX_COST_USD_PER_VIDEO:
             raise RuntimeError(
                 "archive enrichment cost exceeded the configured per-video limit "
                 f"({result.cost_usd:.6f} > {config.ARCHIVE_ENRICHMENT_MAX_COST_USD_PER_VIDEO:.6f})"
             )
+        review = {}
+        if config.ARCHIVE_ENRICHMENT_PROVIDER == "free" and config.ARCHIVE_FREE_REVIEW_ROUTES.strip():
+            from .free_review import review_episode
+
+            review = review_episode(episode, result, config)
         if dependencies is None:
             require_pristine_video(db, video_id)
         metrics: dict[str, Any] = persist_candidates(db, episode, result, run_id=run_id)
@@ -571,6 +589,10 @@ def enrich_video_candidates(
                 },
             }
         )
+        if review:
+            metrics["editorial_review"] = review
+        if config.ARCHIVE_ENRICHMENT_PROVIDER == "free":
+            clear_windows(db, video_id)
         deps.finish_run(db, run_id, "completed", metrics)
         if getattr(config, "ARCHIVE_ENRICHMENT_AUTO_APPROVE", False):
             from .enrichment_publication import approve_run, invalidate_enrichment_views
@@ -589,6 +611,8 @@ def enrich_video_candidates(
             "prompt_version": PROMPT_VERSION,
         }
         usage_source: Any = result if "result" in locals() else exc
+        if getattr(exc, "cost_usd", 0):
+            usage_source = exc
         details = getattr(exc, "failure_details", {})
         if details:
             failure_metrics["provider_failure"] = details
@@ -609,6 +633,19 @@ def enrich_video_candidates(
             value = getattr(usage_source, field, None)
             if value is not None:
                 failure_metrics[field] = value
+        if config.ARCHIVE_ENRICHMENT_PROVIDER == "free":
+            failure = exc.__cause__ if isinstance(exc.__cause__, FreeUnavailable) else exc
+            if isinstance(failure, FreeUnavailable) and failure.transient:
+                failure_metrics["deferred_seconds"] = failure.retry_seconds
+                failure_metrics["deferred_reason"] = failure.reason
+            else:
+                clear_windows(db, video_id)
+                if (
+                    isinstance(failure, FreeUnavailable)
+                    or details.get("billing_guard")
+                    or failure_metrics.get("cost_usd", 0) != 0
+                ):
+                    failure_metrics["stop_free_queue"] = True
         deps.finish_run(
             db,
             run_id,

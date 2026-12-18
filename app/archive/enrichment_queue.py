@@ -92,6 +92,7 @@ def discover_jobs(db: Any, model: str, *, allow_caption_only: bool = False) -> i
                 SELECT count(*)::integer failures,max(r.finished_at) last_failure
                   FROM archive_extraction_runs r WHERE r.video_id=v.id
                   AND r.model_name=:model AND r.prompt_version=:prompt AND r.status='failed'
+                  AND NOT (r.model_name='free-v1' AND coalesce(r.metrics ? 'deferred_seconds', false))
               ) h
              WHERE NOT EXISTS (SELECT 1 FROM archive_enrichment_jobs j
                  WHERE j.video_id=v.id AND j.model=:model AND j.prompt=:prompt)
@@ -315,7 +316,9 @@ def next_job(
               AND j.available_at<=now() AND j.attempts<:max_attempts
               AND {ELIGIBLE_VIDEO_STATE_SQL}
               AND (CAST(:recovery_video AS uuid) IS NULL OR j.video_id=CAST(:recovery_video AS uuid))
-            ORDER BY CASE WHEN j.status='retry' THEN 2 WHEN j.new_arrival THEN 0 ELSE 1 END,
+            ORDER BY CASE WHEN j.model='free-v1' AND j.status='retry' AND EXISTS (
+                            SELECT FROM archive_free_requests w WHERE w.video_id=j.video_id AND w.result IS NOT NULL
+                        ) THEN -1 WHEN j.status='retry' THEN 2 WHEN j.new_arrival THEN 0 ELSE 1 END,
                      v.uploaded_at DESC NULLS LAST,v.created_at DESC,v.id
             LIMIT 1 FOR UPDATE OF j SKIP LOCKED
         """),
@@ -404,10 +407,10 @@ def finish_job(db: Any, model: str, video_id: str, outcome: dict[str, Any]) -> N
             UPDATE archive_enrichment_jobs
                SET status=CASE WHEN :outcome='completed' THEN 'completed'
                                WHEN :quarantine THEN 'parked'
-                               WHEN :outcome='credit_exhausted' THEN 'retry'
+                               WHEN :outcome IN ('credit_exhausted','deferred') THEN 'retry'
                                WHEN attempts>=:max_attempts THEN 'parked' ELSE 'retry' END,
-                   attempts=attempts-CASE WHEN :outcome='credit_exhausted' THEN 1 ELSE 0 END,
-                   available_at=now()+CASE WHEN attempts<=1 THEN interval '15 minutes' ELSE interval '1 hour' END,
+                   attempts=attempts-CASE WHEN :outcome IN ('credit_exhausted','deferred') THEN 1 ELSE 0 END,
+                   available_at=now()+CASE WHEN :outcome='deferred' THEN make_interval(secs=>:delay) WHEN attempts<=1 THEN interval '15 minutes' ELSE interval '1 hour' END,
                    last_run_id=CAST(:run_id AS uuid),reason=:reason,updated_at=clock_timestamp()
              WHERE video_id=:video_id AND model=:model AND prompt=:prompt AND status='running'
         """),
@@ -415,6 +418,7 @@ def finish_job(db: Any, model: str, video_id: str, outcome: dict[str, Any]) -> N
             **params(model),
             "video_id": video_id,
             "outcome": status,
+            "delay": outcome.get("metrics", {}).get("deferred_seconds", 0),
             "run_id": outcome.get("metrics", {}).get("run_id"),
             "reason": reason,
             "quarantine": quarantine,
