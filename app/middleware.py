@@ -1,5 +1,7 @@
 """Security middleware for headers, rate limiting, and request validation."""
 
+import asyncio
+
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 from redis.asyncio import Redis
@@ -158,6 +160,48 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         logger.error("Rate limiter Redis backend unavailable; failing open", extra={"error": error})
 
 
+# The engine in app/db.py keeps SQLAlchemy's default pool of 15 connections.
+# Keep this below that: the two anonymous search slots each hold a second one.
+MAX_IN_FLIGHT_REQUESTS = 12
+
+
+class RequestLimitMiddleware:
+    """Keep requests from taking every database connection at once.
+
+    FastAPI needs a worker thread to validate a response before it closes the
+    request's database session. When every thread is waiting for a connection,
+    no session can close and the API stays stuck. Waiting here uses no thread.
+    """
+
+    _EXEMPT_PATHS = frozenset({"/health", "/live", "/ready", "/metrics"})
+
+    def __init__(self, app, limit=MAX_IN_FLIGHT_REQUESTS, max_wait_seconds=10.0):
+        self.app = app
+        self.max_wait_seconds = max_wait_seconds
+        self._slots = asyncio.Semaphore(limit)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"] in self._EXEMPT_PATHS:
+            await self.app(scope, receive, send)
+            return
+        try:
+            async with asyncio.timeout(self.max_wait_seconds):
+                await self._slots.acquire()
+        except TimeoutError:
+            logger.warning("API busy; request refused", extra={"path": scope["path"]})
+            response = JSONResponse(
+                status_code=503,
+                content={"error": "busy", "message": "The service is busy. Please try again shortly."},
+                headers={"Retry-After": "5"},
+            )
+            await response(scope, receive, send)
+            return
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            self._slots.release()
+
+
 class CacheControlMiddleware(BaseHTTPMiddleware):
     """Fail closed unless a safe anonymous GET route is explicitly public."""
 
@@ -236,6 +280,9 @@ def setup_security_middleware(app):
     Args:
         app: FastAPI application instance
     """
+    # First added is innermost, so rate-limited requests never take a slot.
+    app.add_middleware(RequestLimitMiddleware)
+
     # Add compression middleware
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 
