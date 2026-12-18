@@ -574,6 +574,17 @@ CREATE TABLE IF NOT EXISTS archive_label_feedback (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS archive_subject_connections (
+    subject_id UUID NOT NULL REFERENCES archive_labels(id) ON DELETE CASCADE,
+    related_id UUID NOT NULL REFERENCES archive_labels(id) ON DELETE CASCADE,
+    recordings INTEGER NOT NULL CHECK (recordings > 0),
+    subject_feedback BIGINT NOT NULL,
+    related_feedback BIGINT NOT NULL,
+    refreshed_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (subject_id, related_id),
+    CHECK (subject_id <> related_id)
+);
+
 CREATE TABLE IF NOT EXISTS archive_chapter_feedback (
     id BIGSERIAL PRIMARY KEY,
     chapter_id UUID REFERENCES archive_video_chapters(id) ON DELETE SET NULL,
@@ -588,6 +599,8 @@ CREATE TABLE IF NOT EXISTS archive_chapter_feedback (
         CHECK (action IN ('publish', 'reject', 'edit', 'boundary_adjust'))
 );
 
+CREATE INDEX IF NOT EXISTS archive_label_feedback_by_label ON archive_label_feedback(label_id);
+CREATE INDEX IF NOT EXISTS archive_subject_connections_related ON archive_subject_connections(related_id);
 CREATE INDEX IF NOT EXISTS archive_label_feedback_editorial_idx ON archive_label_feedback(label_id, action) WHERE action IN ('approve', 'publish', 'editorial_undo');
 CREATE INDEX IF NOT EXISTS archive_labels_merged_idx ON archive_labels(canonical_id) WHERE status = 'merged';
 CREATE INDEX IF NOT EXISTS archive_labels_kind_status_idx ON archive_labels(kind, status);
