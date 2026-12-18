@@ -256,6 +256,15 @@ def normalized_alias(value: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", str(value or "").lower())).strip()
 
 
+def is_safe_entity_alias(alias: str, label: str, kind: str) -> bool:
+    normalized = normalized_alias(alias)
+    if is_junk_phrase(normalized):
+        return False
+    # Keep canonical one-word handles such as Pokimane and discard partial
+    # matches such as Will for Will Neff.
+    return kind != "person" or " " in normalized or normalized == normalized_alias(label)
+
+
 def _fold_plural(term: str) -> str:
     if len(term) > 4 and term.endswith("ies"):
         return term[:-3] + "y"
@@ -271,6 +280,16 @@ def folded_terms(value: str) -> list[str]:
     """
     terms = normalized_alias(value).split()
     return [_fold_plural(term) for index, term in enumerate(terms) if not (term == "s" and index > 0)]
+
+
+def folded_term_spans(value: str) -> list[tuple[str, int, int]]:
+    """Fold the same terms while retaining their offsets in the original text."""
+    matches = re.finditer(r"[a-z0-9]+", str(value or ""), re.IGNORECASE | re.ASCII)
+    return [
+        (_fold_plural(match.group().lower()), match.start(), match.end())
+        for index, match in enumerate(matches)
+        if not (match.group().lower() == "s" and index > 0)
+    ]
 
 
 def slugify_label(value: str) -> str:

@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from app.archive.entity_sql import ASSIGNMENT_LABEL_ROOT, LABEL_FAMILY
 from app.exceptions import ValidationError
 
 DEFAULT_TAG_SEEDS: tuple[dict[str, str], ...] = (
@@ -727,7 +728,7 @@ def _get_video_metadata_map(db, video_ids: list, published_only: bool) -> dict[s
     unified_people_sql = ""
     unified_tags_sql = ""
     if published_only:
-        unified_people_sql = """
+        unified_people_sql = f"""
             UNION ALL
             SELECT
                 a.video_id,
@@ -736,7 +737,7 @@ def _get_video_metadata_map(db, video_ids: list, published_only: bool) -> dict[s
                 COALESCE(
                     (SELECT jsonb_agg(alias.alias ORDER BY alias.weight DESC, alias.alias)
                      FROM archive_label_aliases AS alias
-                     WHERE alias.label_id = l.id AND alias.status = 'active'),
+                     WHERE alias.label_id IN ({LABEL_FAMILY}) AND alias.status = 'active' AND NOT alias.is_ambiguous),
                     '[]'::jsonb
                 ) AS aliases,
                 l.description,
@@ -747,9 +748,9 @@ def _get_video_metadata_map(db, video_ids: list, published_only: bool) -> dict[s
                 a.created_at,
                 1 AS projection_priority
             FROM archive_label_assignments AS a
-            JOIN archive_labels AS l ON l.id = a.label_id
-            WHERE a.video_id IN ({clause})
-              AND a.unit_type = 'vod'
+            JOIN archive_labels AS l ON l.id = ({ASSIGNMENT_LABEL_ROOT})
+            WHERE a.video_id IN ({{clause}})
+              AND (a.unit_type = 'vod' OR (a.source = 'admin' AND a.status = 'admin_approved'))
               AND l.kind = 'person'
               AND l.status = 'published'
               AND (
@@ -758,7 +759,7 @@ def _get_video_metadata_map(db, video_ids: list, published_only: bool) -> dict[s
                   )
               AND COALESCE(a.evidence->0->>'person_role', 'subject') IN ('guest', 'host', 'caller')
         """
-        unified_tags_sql = """
+        unified_tags_sql = f"""
             UNION ALL
             SELECT
                 a.video_id,
@@ -772,8 +773,8 @@ def _get_video_metadata_map(db, video_ids: list, published_only: bool) -> dict[s
                 a.created_at,
                 1 AS projection_priority
             FROM archive_label_assignments AS a
-            JOIN archive_labels AS l ON l.id = a.label_id
-            WHERE a.video_id IN ({clause})
+            JOIN archive_labels AS l ON l.id = ({ASSIGNMENT_LABEL_ROOT})
+            WHERE a.video_id IN ({{clause}})
               AND a.unit_type = 'vod'
               AND l.kind <> 'person'
               AND l.status = 'published'

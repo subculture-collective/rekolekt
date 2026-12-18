@@ -588,6 +588,8 @@ CREATE TABLE IF NOT EXISTS archive_chapter_feedback (
         CHECK (action IN ('publish', 'reject', 'edit', 'boundary_adjust'))
 );
 
+CREATE INDEX IF NOT EXISTS archive_label_feedback_editorial_idx ON archive_label_feedback(label_id, action) WHERE action IN ('approve', 'publish', 'editorial_undo');
+CREATE INDEX IF NOT EXISTS archive_labels_merged_idx ON archive_labels(canonical_id) WHERE status = 'merged';
 CREATE INDEX IF NOT EXISTS archive_labels_kind_status_idx ON archive_labels(kind, status);
 CREATE INDEX IF NOT EXISTS archive_labels_status_confidence_idx ON archive_labels(status, confidence_score DESC);
 CREATE INDEX IF NOT EXISTS archive_label_aliases_normalized_idx ON archive_label_aliases(normalized_alias);

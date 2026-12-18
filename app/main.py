@@ -322,6 +322,8 @@ from .routes.admin import router as admin_router  # noqa: E402
 from .routes.analytics import router as analytics_router  # noqa: E402
 from .routes.api_keys import router as api_keys_router  # noqa: E402
 from .routes.archive import router as archive_router  # noqa: E402
+from .routes.archive_editorial import router as editorial_router  # noqa: E402
+from .routes.archive_explorer import router as explorer_router  # noqa: E402
 from .routes.auth import router as auth_router  # noqa: E402
 from .routes.events import router as events_router  # noqa: E402
 from .routes.exports import router as exports_router  # noqa: E402
@@ -340,6 +342,8 @@ app.include_router(auth_router)
 app.include_router(account_router)
 app.include_router(api_keys_router)
 app.include_router(archive_router)
+app.include_router(editorial_router)
+app.include_router(explorer_router)
 app.include_router(jobs_router)
 from .routes.atproto import router as atproto_router  # noqa: E402
 from .routes.chat import router as chat_router  # noqa: E402

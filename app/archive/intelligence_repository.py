@@ -12,7 +12,9 @@ from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 
 from app.archive import intelligence_queries as query_domains
 from app.archive.broadcast_dates import coverage_for_range, load_day_index, refresh_broadcast_dates
+from app.archive.entity_sql import LABEL_FAMILY
 from app.archive.intelligence_facets import attach_archive_facets
+from app.archive.public_labels import PUBLIC_ASSIGNMENT, PUBLIC_LABEL, PUBLIC_LEGACY_MENTION
 from app.archive.query_support import execute as _safe_execute
 from app.archive.query_support import execute_many as _safe_execute_many
 from app.archive.query_support import query_mappings as _safe_mappings
@@ -59,12 +61,12 @@ class SeedTopic:
 
 
 SEED_TOPICS: tuple[SeedTopic, ...] = (
-    SeedTopic("ice", "ICE", ("ice", "immigration", "deportation")),
-    SeedTopic("gaza", "Gaza", ("gaza", "palestine", "israel")),
-    SeedTopic("trump", "Trump", ("trump", "maga", "republicans")),
-    SeedTopic("dsa", "DSA", ("dsa", "zohran", "socialists")),
-    SeedTopic("epstein", "Epstein", ("epstein", "maxwell", "files")),
-    SeedTopic("new-jersey", "New Jersey", ("new jersey", "newark", "delaney")),
+    SeedTopic("ice", "ICE", ("ice",)),
+    SeedTopic("gaza", "Gaza", ("gaza",)),
+    SeedTopic("trump", "Trump", ("trump",)),
+    SeedTopic("dsa", "DSA", ("dsa",)),
+    SeedTopic("epstein", "Epstein", ("epstein",)),
+    SeedTopic("new-jersey", "New Jersey", ("new jersey",)),
 )
 
 AUTO_TOPIC_STOP_TERMS = {
@@ -847,6 +849,7 @@ def _get_topics(db, topic_slug: str | None = None):
             ) AS aliases
         FROM archive_topics t
         LEFT JOIN archive_topic_aliases a ON a.topic_id = t.id
+            AND (t.source <> 'seed' OR lower(a.alias) = lower(t.label))
         {where_sql}
         GROUP BY t.id
         ORDER BY t.label ASC
@@ -1287,151 +1290,156 @@ def _topic_card_from_payload(payload: dict) -> ArchiveTopicCard:
     )
 
 
-def _label_evidence_snippet(raw_evidence: object, label: str) -> str:
-    evidence_items = _as_list(raw_evidence)
-    for item in evidence_items:
-        if not isinstance(item, dict):
-            continue
-        for key in ("snippet", "text", "quote"):
-            value = item.get(key)
-            if value:
-                return str(value)
-    return f"{label} appears in this VOD segment."
-
-
-def _published_label_card_from_group(label_row: dict, rows: list[dict]) -> ArchiveTopicCard:
-    video_ids = {str(row["video_id"]) for row in rows if row.get("video_id") is not None}
-    total_moments = max((int(row.get("label_assignment_count") or 0) for row in rows), default=0) or len(rows)
-    evidence = [
-        _evidence_from_row(
-            {**row, "snippet": _label_evidence_snippet(row.get("evidence_payload"), label_row["label"])},
-            topic=label_row["label"],
-        )
-        for row in rows[:2]
-    ]
-    confidence_average = sum(float(row.get("assignment_confidence") or 0) for row in rows) / max(1, len(rows))
-    return ArchiveTopicCard(
-        slug=label_row["slug"],
-        label=label_row["label"],
-        kind=label_row.get("kind") or "topic",
-        source="label_assignments",
-        status="published",
-        is_editable=True,
-        aliases=[],
-        total_moments=total_moments,
-        total_videos=len(video_ids),
-        recent_mentions_90d=0,
-        trend_score=round((total_moments * 2) + (len(video_ids) * 3) + confidence_average, 3),
-        related_topics=[],
-        evidence=evidence,
-    )
-
-
 def published_label_cards_for_period(
     db,
     date_from: date | datetime | None = None,
     date_to: date | datetime | None = None,
     limit: int = 12,
 ) -> list[ArchiveTopicCard]:
-    params: dict[str, object] = {
-        "limit": max(limit * 8, limit),
-        "per_label_limit": 2,
-    }
-    assignment_where_parts = [
-        "a.status IN ('auto_published', 'admin_approved')",
-        "a.publish_tier IN ('gold', 'silver')",
-    ]
+    cards, _total = published_label_cards_page(db, date_from=date_from, date_to=date_to, limit=limit)
+    return cards
+
+
+def published_label_cards_page(
+    db,
+    *,
+    date_from: date | datetime | None = None,
+    date_to: date | datetime | None = None,
+    limit: int,
+    after: tuple[float, str] | None = None,
+    query: str = "",
+) -> tuple[list[ArchiveTopicCard], int]:
+    # Recursive merge resolution inflates the estimated cost. LLVM compilation
+    # alone can take a second even for a single exact directory match.
+    _safe_execute(db, "SET LOCAL jit = off")
+    params: dict[str, object] = {"limit": limit}
+    boundary = ""
+    if after is not None:
+        params["after_score"], params["after_slug"] = after
+        boundary = "WHERE trend_score < :after_score OR (trend_score = :after_score AND slug > :after_slug)"
+    video_scope = ["v.broadcast_kind IS DISTINCT FROM 'no_stream'"]
     lower = _coerce_datetime(date_from)
     upper = _coerce_datetime(date_to, end=True)
-    if lower is not None or upper is not None:
-        assignment_where_parts.append("v.broadcast_date IS NOT NULL AND v.broadcast_kind <> 'no_stream'")
     if lower is not None:
-        assignment_where_parts.append("(v.broadcast_date::timestamp AT TIME ZONE 'UTC') >= :date_from")
+        video_scope.append("(v.broadcast_date::timestamp AT TIME ZONE 'UTC') >= :date_from")
         params["date_from"] = lower
     if upper is not None:
-        assignment_where_parts.append("(v.broadcast_date::timestamp AT TIME ZONE 'UTC') < :date_to")
+        video_scope.append("(v.broadcast_date::timestamp AT TIME ZONE 'UTC') < :date_to")
         params["date_to"] = upper
+
+    valid_timing = """
+        a.start_ms >= 0 AND a.end_ms > a.start_ms
+        AND (COALESCE(v.duration_seconds, 0) <= 0 OR a.end_ms <= CAST(v.duration_seconds AS bigint) * 1000)
+    """
+    label_match = ""
+    if query:
+        params["query"] = query
+        label_match = f"""
+            AND (strpos(lower(l.label), lower(:query)) > 0 OR strpos(lower(l.slug), lower(:query)) > 0
+                OR EXISTS (
+                    SELECT 1 FROM archive_label_aliases alias
+                    WHERE alias.label_id IN ({LABEL_FAMILY}) AND alias.status = 'active' AND NOT alias.is_ambiguous
+                      AND strpos(lower(alias.alias), lower(:query)) > 0
+                ))
+        """
 
     rows = _safe_mappings(
         db,
         f"""
-        SELECT
-            l.id AS label_id,
-            l.slug,
-            l.label,
-            l.kind,
-            evidence.*
-        FROM archive_labels l
-        CROSS JOIN LATERAL (
-            SELECT
-                a.id AS assignment_id,
-                a.video_id,
-                a.start_ms,
-                a.end_ms,
-                a.confidence_score AS assignment_confidence,
-                a.evidence AS evidence_payload,
-                a.evidence_count,
-                COUNT(*) OVER () AS label_assignment_count,
-                v.youtube_id,
-                v.title,
-                v.duration_seconds,
-                v.state,
-                v.caption_ingest_state,
-                v.diarization_state,
-                v.uploaded_at,
-                v.broadcast_date,
-                v.broadcast_date_source,
-                v.broadcast_kind,
-                v.created_at,
-                v.updated_at,
-                v.channel_name,
-                v.language,
-                v.category,
-                EXISTS (SELECT 1 FROM segments s2 WHERE s2.video_id = v.id) AS has_whisper_transcript,
-                EXISTS (SELECT 1 FROM youtube_transcripts yt WHERE yt.video_id = v.id) AS has_youtube_transcript
-            FROM archive_label_assignments a
+        WITH eligible_assignments AS MATERIALIZED (
+            SELECT l.id AS label_id, a.video_id, a.start_ms, a.end_ms, a.confidence_score
+            FROM archive_labels l
+            JOIN LATERAL ({LABEL_FAMILY}) family ON TRUE
+            JOIN archive_label_assignments a ON a.label_id = family.label_id
             JOIN videos v ON v.id = a.video_id
-            WHERE a.label_id = l.id
-              AND {' AND '.join(assignment_where_parts)}
-            ORDER BY a.confidence_score DESC, a.evidence_count DESC,
-                     COALESCE((v.broadcast_date::timestamp AT TIME ZONE 'UTC'), v.created_at) DESC NULLS LAST
-            LIMIT :per_label_limit
-        ) evidence
-        WHERE l.status = 'published'
-          AND (
-              l.source IN ('admin', 'seed', 'hybrid')
-              OR EXISTS (
-                  SELECT 1 FROM archive_label_feedback AS f
-                  WHERE f.label_id = l.id
-                    AND f.action IN ('approve', 'publish')
-                    AND (f.user_id IS NOT NULL OR f.new_value->>'review_origin' = 'editorial')
-              )
-          )
-        ORDER BY evidence.label_assignment_count DESC, l.label ASC,
-                 evidence.assignment_confidence DESC,
-                 evidence.evidence_count DESC,
-                 COALESCE(evidence.broadcast_date::timestamp AT TIME ZONE 'UTC', evidence.created_at) DESC NULLS LAST
-        LIMIT :limit
+            WHERE ({PUBLIC_LABEL}) {label_match}
+              AND ({PUBLIC_ASSIGNMENT})
+              AND {' AND '.join(video_scope)}
+              AND ((a.unit_type = 'vod' AND a.start_ms IS NULL AND a.end_ms IS NULL) OR ({valid_timing}))
+        ), counts AS (
+            SELECT l.id, l.slug, l.label, l.kind,
+                   COUNT(DISTINCT (a.video_id, a.start_ms, a.end_ms)) FILTER (WHERE a.start_ms IS NOT NULL) AS total_moments,
+                   COUNT(DISTINCT a.video_id) AS total_videos, AVG(a.confidence_score) AS confidence
+            FROM eligible_assignments a JOIN archive_labels l ON l.id = a.label_id
+            GROUP BY l.id, l.slug, l.label, l.kind
+        ), ranked AS (
+            SELECT *, round(2 * sqrt(total_moments::numeric) + 3 * total_videos + confidence, 3) AS trend_score
+            FROM counts
+        ), page AS (
+            SELECT * FROM ranked {boundary} ORDER BY trend_score DESC, slug ASC LIMIT :limit
+        ), totals AS (
+            SELECT COUNT(*) AS total FROM ranked
+        )
+        SELECT l.*, totals.total, evidence.*, ARRAY(
+            SELECT DISTINCT alias.alias FROM archive_label_aliases alias
+            WHERE alias.label_id IN ({LABEL_FAMILY}) AND alias.status = 'active' AND NOT alias.is_ambiguous
+            ORDER BY alias.alias
+        ) AS aliases
+        FROM totals LEFT JOIN page l ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT a.video_id, a.start_ms, a.end_ms, citation.snippet,
+                   row_number() OVER (
+                       ORDER BY a.confidence_score DESC, a.evidence_count DESC, v.broadcast_date DESC NULLS LAST,
+                                v.created_at DESC, a.id ASC
+                   ) AS selection_order,
+                   v.youtube_id, v.title, v.duration_seconds, v.state, v.caption_ingest_state,
+                   v.diarization_state, v.uploaded_at, v.broadcast_date, v.broadcast_date_source,
+                   v.broadcast_kind, v.created_at, v.updated_at, v.channel_name, v.language, v.category,
+                   EXISTS (SELECT 1 FROM segments s WHERE s.video_id = v.id) AS has_whisper_transcript,
+                   EXISTS (SELECT 1 FROM youtube_transcripts yt WHERE yt.video_id = v.id) AS has_youtube_transcript
+            FROM archive_label_assignments a JOIN videos v ON v.id = a.video_id
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(NULLIF(btrim(item->>'snippet'), ''), NULLIF(btrim(item->>'text'), ''),
+                                NULLIF(btrim(item->>'quote'), '')) AS snippet
+                FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(a.evidence) = 'array' THEN a.evidence ELSE '[]'::jsonb END
+                ) WITH ORDINALITY AS citations(item, position)
+                WHERE COALESCE(NULLIF(btrim(item->>'snippet'), ''), NULLIF(btrim(item->>'text'), ''),
+                               NULLIF(btrim(item->>'quote'), '')) IS NOT NULL
+                ORDER BY position
+                LIMIT 1
+            ) citation
+            WHERE a.label_id IN ({LABEL_FAMILY})
+              AND ({PUBLIC_ASSIGNMENT})
+              AND {' AND '.join(video_scope)}
+              AND ({valid_timing})
+            ORDER BY a.confidence_score DESC, a.evidence_count DESC, v.broadcast_date DESC NULLS LAST,
+                     v.created_at DESC, a.id ASC
+            LIMIT 2
+        ) evidence ON TRUE
+        ORDER BY l.trend_score DESC, l.slug ASC, evidence.selection_order ASC
         """,
         params,
     )
     if not rows:
-        return []
+        return [], 0
 
-    metadata_map = _safe_video_metadata_map(db, [row["video_id"] for row in rows])
-    _attach_video_metadata(rows, metadata_map)
-
-    grouped: dict[str, list[dict]] = defaultdict(list)
-    label_rows: dict[str, dict] = {}
+    evidence_rows = [row for row in rows if row.get("video_id") is not None]
+    metadata_map = _safe_video_metadata_map(db, [row["video_id"] for row in evidence_rows])
+    _attach_video_metadata(evidence_rows, metadata_map)
+    grouped: dict[str, ArchiveTopicCard] = {}
     for row in rows:
-        slug = str(row["slug"])
-        grouped[slug].append(row)
-        label_rows.setdefault(slug, row)
-
-    cards = [_published_label_card_from_group(label_rows[slug], group_rows) for slug, group_rows in grouped.items()]
-    return sorted(cards, key=lambda card: (card.trend_score, card.total_videos, card.total_moments), reverse=True)[
-        :limit
-    ]
+        slug = row.get("slug")
+        if slug is None:
+            continue
+        card = grouped.get(slug)
+        if card is None:
+            card = ArchiveTopicCard(
+                slug=slug,
+                label=row["label"],
+                kind=row["kind"],
+                source="label_assignments",
+                status="published",
+                is_editable=True,
+                aliases=list(row["aliases"]),
+                total_moments=int(row["total_moments"]),
+                total_videos=int(row["total_videos"]),
+                trend_score=float(row["trend_score"]),
+            )
+            grouped[slug] = card
+        if row.get("video_id") is not None:
+            card.evidence.append(_evidence_from_row(row, topic=card.label))
+    return list(grouped.values()), int(rows[0]["total"])
 
 
 def _is_public_topic_card(card: ArchiveTopicCard) -> bool:
@@ -1447,6 +1455,13 @@ def merge_label_topic_cards(
             continue
         current = by_slug.get(card.slug)
         if current is None or (card.evidence and (not current.evidence or card.trend_score >= current.trend_score)):
+            if current:
+                card = card.model_copy(
+                    update={
+                        "aliases": list(dict.fromkeys([*card.aliases, *current.aliases])),
+                        "related_topics": list(dict.fromkeys([*card.related_topics, *current.related_topics])),
+                    }
+                )
             by_slug[card.slug] = card
     return sorted(by_slug.values(), key=lambda card: card.trend_score, reverse=True)[:limit]
 
@@ -1534,7 +1549,7 @@ def _fallback_seed_topic_cards(evidence_pool: list[ArchiveEvidenceMoment], limit
     for seed in (SEED_TOPICS if settings.ARCHIVE_EDITORIAL_PRESET == "hasanara" else ()):
         evidence: list[ArchiveEvidenceMoment] = []
         for moment in evidence_pool:
-            if any(alias_matches_text(alias, moment.snippet) for alias in seed.aliases):
+            if alias_matches_text(seed.label, moment.snippet):
                 evidence.append(moment.model_copy(update={"topic": seed.label}))
             if len(evidence) >= 2:
                 break
@@ -1632,7 +1647,18 @@ def _scope_named_period_intelligence(
     topics = []
     for topic in period.top_topics:
         scoped_evidence = [moment for moment in topic.evidence if _video_is_in_named_period(moment.video, option)]
-        topics.append(topic.model_copy(update={"evidence": scoped_evidence}))
+        topics.append(
+            topic.model_copy(
+                update={
+                    "evidence": scoped_evidence,
+                    "aliases": [
+                        alias
+                        for alias in topic.aliases
+                        if topic.source != "seed" or alias.casefold() == topic.label.casefold()
+                    ],
+                }
+            )
+        )
     return period.model_copy(update={"videos": videos, "evidence": evidence, "top_topics": topics})
 
 
@@ -1777,7 +1803,7 @@ def refresh_named_period_stats(db, limit: int | None = None, period_slug: str | 
             FROM archive_topic_mentions m
             JOIN archive_topics t ON t.id = m.topic_id
             JOIN videos v ON v.id = m.video_id
-            WHERE t.status = 'published'
+            WHERE t.status = 'published' AND ({PUBLIC_LEGACY_MENTION})
               AND ({ARCHIVE_VIDEO_FILTER_SQL})
               {mention_period_sql}
             ORDER BY (v.broadcast_date::timestamp AT TIME ZONE 'UTC') DESC NULLS LAST, m.start_ms ASC
@@ -2152,8 +2178,9 @@ def refresh_topic_period_stats(db, granularity: str = "month"):
             m.occurred_at,
             (v.broadcast_date::timestamp AT TIME ZONE 'UTC') AS when_at
         FROM archive_topic_mentions m
+        JOIN archive_topics t ON t.id = m.topic_id
         JOIN videos v ON v.id = m.video_id
-        WHERE m.topic_id IN ({topic_placeholders})
+        WHERE m.topic_id IN ({topic_placeholders}) AND ({PUBLIC_LEGACY_MENTION})
         ORDER BY (v.broadcast_date::timestamp AT TIME ZONE 'UTC') DESC NULLS LAST, m.start_ms ASC
         """,
         topic_params,
@@ -2336,7 +2363,7 @@ def refresh_period_summaries(db, granularity: str = "month", limit: int | None =
 
     mention_rows = _safe_mappings(
         db,
-        """
+        f"""
         SELECT
             m.topic_id,
             t.slug AS topic_slug,
@@ -2368,7 +2395,7 @@ def refresh_period_summaries(db, granularity: str = "month", limit: int | None =
         FROM archive_topic_mentions m
         JOIN archive_topics t ON t.id = m.topic_id
         JOIN videos v ON v.id = m.video_id
-        WHERE t.status = 'published'
+        WHERE t.status = 'published' AND ({PUBLIC_LEGACY_MENTION})
         ORDER BY (v.broadcast_date::timestamp AT TIME ZONE 'UTC') DESC NULLS LAST, m.start_ms ASC
         """,
     )
@@ -2483,7 +2510,7 @@ def refresh_archive_intelligence(db, quick: bool = False):
 def _topic_evidence_for_period(db, topic_id, period: str, granularity: str, limit: int = 2):
     rows = _safe_mappings(
         db,
-        """
+        f"""
         SELECT
             m.topic_id,
             m.video_id,
@@ -2509,8 +2536,9 @@ def _topic_evidence_for_period(db, topic_id, period: str, granularity: str, limi
             EXISTS (SELECT 1 FROM youtube_transcripts yt WHERE yt.video_id = v.id) AS has_youtube_transcript,
             (v.broadcast_date::timestamp AT TIME ZONE 'UTC') AS when_at
         FROM archive_topic_mentions m
+        JOIN archive_topics t ON t.id = m.topic_id
         JOIN videos v ON v.id = m.video_id
-        WHERE m.topic_id = :topic_id
+        WHERE m.topic_id = :topic_id AND ({PUBLIC_LEGACY_MENTION})
         ORDER BY (v.broadcast_date::timestamp AT TIME ZONE 'UTC') DESC NULLS LAST, m.start_ms ASC
         """,
         {"topic_id": topic_id},
@@ -2653,34 +2681,6 @@ def get_durable_archive_intelligence(
 
     topic_ids = [row["id"] for row in topics]
     topic_placeholders, topic_params = _in_clause("topic_id", topic_ids)
-    stats_rows = _safe_mappings(
-        db,
-        f"""
-        SELECT
-            s.topic_id,
-            s.period,
-            s.granularity,
-            s.mention_count,
-            s.video_count,
-            s.recent_mentions_90d,
-            s.trend_score,
-            s.top_video_ids,
-            s.calculated_at,
-            t.slug,
-            t.label,
-            t.description,
-            t.source,
-            t.status,
-            t.is_editable
-        FROM archive_topic_period_stats s
-        JOIN archive_topics t ON t.id = s.topic_id
-        WHERE s.topic_id IN ({topic_placeholders}) AND s.granularity = :granularity
-        ORDER BY s.period DESC, s.trend_score DESC, t.label ASC
-        """,
-        {**topic_params, "granularity": granularity},
-    )
-    stats_rows = [row for row in stats_rows if _within_period_range(row["period"], granularity, date_from, date_to)]
-
     mentions_rows = _safe_mappings(
         db,
         f"""
@@ -2721,7 +2721,8 @@ def get_durable_archive_intelligence(
         JOIN archive_topics t ON t.id = m.topic_id
         JOIN videos v ON v.id = m.video_id
         WHERE m.topic_id IN ({topic_placeholders})
-          AND t.status = 'published'
+          AND t.status = 'published' AND ({PUBLIC_LEGACY_MENTION})
+          AND v.broadcast_kind IS DISTINCT FROM 'no_stream'
         ORDER BY (v.broadcast_date::timestamp AT TIME ZONE 'UTC') DESC NULLS LAST, m.start_ms ASC
         """,
         topic_params,
@@ -2745,17 +2746,32 @@ def get_durable_archive_intelligence(
 
     topic_rows_by_id = {str(row["id"]): row for row in topics}
     topic_aggregate: dict[str, dict] = defaultdict(
-        lambda: {"mention_count": 0, "video_count": 0, "recent_mentions_90d": 0, "trend_score": 0.0, "periods": set()}
+        lambda: {"mention_count": 0, "video_count": 0, "recent_mentions_90d": 0, "trend_score": 0.0}
     )
-    for row in stats_rows:
-        agg = topic_aggregate[str(row["topic_id"])]
-        agg["mention_count"] += int(row.get("mention_count") or 0)
-        # Each video falls in exactly one period, so per-period counts add up
-        # exactly; top_video_ids is capped and would undercount.
-        agg["video_count"] += int(row.get("video_count") or 0)
-        agg["recent_mentions_90d"] += int(row.get("recent_mentions_90d") or 0)
-        agg["trend_score"] += float(row.get("trend_score") or 0)
-        agg["periods"].add(row["period"])
+    stats_by_period: dict[str, list[dict]] = defaultdict(list)
+    recent_cutoff = _utc_now() - timedelta(days=90)
+    for period, rows in mentions_by_period.items():
+        by_topic: dict[str, list[dict]] = defaultdict(list)
+        for row in rows:
+            by_topic[str(row["topic_id"])].append(row)
+        for topic_id, matches in by_topic.items():
+            video_count = len({row["video_id"] for row in matches})
+            recent_count = sum(row["when_at"] >= recent_cutoff for row in matches)
+            trend_score = len(matches) + 2 * recent_count
+            stats_by_period[period].append(
+                {
+                    "topic_id": topic_id,
+                    "mention_count": len(matches),
+                    "video_count": video_count,
+                    "recent_mentions_90d": recent_count,
+                    "trend_score": trend_score,
+                }
+            )
+            agg = topic_aggregate[topic_id]
+            agg["mention_count"] += len(matches)
+            agg["video_count"] += video_count
+            agg["recent_mentions_90d"] += recent_count
+            agg["trend_score"] += trend_score
 
     topic_cards: list[ArchiveTopicCard] = []
     for topic_id, agg in sorted(topic_aggregate.items(), key=lambda item: item[1]["trend_score"], reverse=True)[
@@ -2876,7 +2892,7 @@ def get_durable_archive_intelligence(
         period = str(row["period"] or "")
         if not period:
             continue
-        period_topic_stats = [s for s in stats_rows if s["period"] == period]
+        period_topic_stats = stats_by_period[period]
         period_start = _period_start(period, granularity)
         period_end = None
         if period_start is not None:

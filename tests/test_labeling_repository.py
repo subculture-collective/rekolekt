@@ -238,7 +238,7 @@ def test_insert_assignment_validates_source_and_serializes_json_payloads():
     sql, params = db.calls[0]
     assert key == "label-1|video-1|window|search|100|200|window-1|"
     assert "ON CONFLICT (assignment_key) DO UPDATE SET" in str(sql)
-    assert "archive_label_assignments.status = 'rejected'" in str(sql)
+    assert "archive_label_assignments.status NOT IN ('admin_approved', 'rejected', 'shadow')" in str(sql)
     assert params["source"] == "search"
     assert params["assignment_key"] == key
     assert json.loads(params["evidence"]) == [{"kind": "alias", "text": "New Jersey"}]

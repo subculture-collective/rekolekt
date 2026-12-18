@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 
 from app.archive.broadcast_dates import video_broadcast_at
+from app.archive.intelligence_repository import published_label_cards_for_period, published_label_cards_page
 
 from ..feed_cursor import CursorError, FeedCursor, decode_cursor, encode_cursor, filter_fingerprint
 from ..schemas import (
@@ -22,6 +24,54 @@ def _stable_id(value: str) -> uuid.UUID:
     return uuid.uuid5(_DISCOVERY_NAMESPACE, value)
 
 
+def discover_archive(
+    db, *, kind: str, limit: int, cursor: str | None, query: str | None = None
+) -> ArchiveDiscoveryResponse:
+    if kind == "moments":
+        cards = published_label_cards_for_period(db, limit=101)
+        return build_discovery_page(cards, kind=kind, limit=limit, cursor=cursor)
+
+    query = (query or "").strip().casefold()
+    fingerprint = filter_fingerprint({"kind": kind, "q": query})
+    after = None
+    if cursor:
+        decoded = decode_cursor(cursor, expected_sort=kind, expected_fingerprint=fingerprint)
+        if (
+            not isinstance(decoded.primary, (int, float))
+            or isinstance(decoded.primary, bool)
+            or not math.isfinite(decoded.primary)
+            or not isinstance(decoded.secondary, str)
+            or decoded.video_id != _stable_id(f"topic:{decoded.secondary}")
+        ):
+            raise CursorError("invalid topic cursor boundary")
+        after = float(decoded.primary), decoded.secondary
+
+    cards, total = published_label_cards_page(db, query=query, limit=limit + 1, after=after)
+    page = cards[:limit]
+    next_cursor = None
+    if len(cards) > limit:
+        last = page[-1]
+        next_cursor = encode_cursor(
+            FeedCursor(
+                sort=kind,
+                fingerprint=fingerprint,
+                video_id=_stable_id(f"topic:{last.slug}"),
+                primary=last.trend_score,
+                secondary=last.slug,
+            )
+        )
+    return ArchiveDiscoveryResponse(
+        items=[ArchiveTopicDiscoveryItem(topic=card) for card in page],
+        page_info=PageInfo(
+            has_next_page=next_cursor is not None,
+            has_previous_page=cursor is not None,
+            next_cursor=next_cursor,
+            previous_cursor=None,
+            total_count=total,
+        ),
+    )
+
+
 def build_discovery_page(
     cards: list[ArchiveTopicCard], *, kind: str, limit: int, cursor: str | None
 ) -> ArchiveDiscoveryResponse:
@@ -34,6 +84,8 @@ def build_discovery_page(
         moments: dict[str, ArchiveMomentDiscoveryItem] = {}
         for card in cards:
             for evidence in card.evidence:
+                if evidence.start_ms < 0 or evidence.end_ms <= evidence.start_ms:
+                    continue
                 key = f"{evidence.video.id}:{evidence.start_ms}:{evidence.end_ms}"
                 moments.setdefault(
                     key,
