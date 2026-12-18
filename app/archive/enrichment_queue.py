@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from .enrichment_preflight import IneligibleEnrichmentInputError, preflight_video
 from .openrouter_enrichment import PROMPT_VERSION
+from .transcript_selection import CAPTION_SEGMENT_SQL
 
 # A single owner across prompts/models and one-shot CLI invocations. A dedicated
 # connection must retain this session lock across commits and HTTP requests.
@@ -28,13 +29,10 @@ HANDLED_QUALITY_ERRORS = (
     "Published chapters must be at least 30 seconds long",
 )
 
-ELIGIBLE_VIDEO_STATE_SQL = """
+ELIGIBLE_VIDEO_STATE_SQL = f"""
     (v.state = 'completed' OR (
         :allow_caption_only AND v.caption_ingest_state = 'completed'
-        AND EXISTS (
-            SELECT 1 FROM youtube_transcripts yt
-            JOIN youtube_segments ys ON ys.youtube_transcript_id=yt.id WHERE yt.video_id=v.id
-        )
+        AND EXISTS ({CAPTION_SEGMENT_SQL})
     ))
 """
 
@@ -44,8 +42,7 @@ PRISTINE_SQL = f"""
     AND EXISTS (
         SELECT 1 FROM transcript_blocks tb WHERE tb.video_id=v.id
         UNION ALL SELECT 1 FROM segments s WHERE s.video_id=v.id
-        UNION ALL SELECT 1 FROM youtube_transcripts yt
-          JOIN youtube_segments ys ON ys.youtube_transcript_id=yt.id WHERE yt.video_id=v.id
+        UNION ALL {CAPTION_SEGMENT_SQL}
     )
     AND NOT EXISTS (SELECT 1 FROM archive_video_chapters c WHERE c.video_id=v.id)
     AND NOT EXISTS (SELECT 1 FROM archive_label_assignments a

@@ -13,6 +13,7 @@ from ..archive.entity_sql import ASSIGNMENT_LABEL_ROOT, LABEL_FAMILY
 from ..archive.labeling.normalization import normalized_alias
 from ..archive.public_labels import PUBLIC_ASSIGNMENT, PUBLIC_LABEL
 from ..archive.query_support import execute, query_mappings
+from ..archive.transcript_selection import CAPTION_SEGMENT_SQL
 from ..db import get_db
 from ..exceptions import NotFoundError
 from ..security import ROLE_ADMIN, require_role
@@ -118,10 +119,9 @@ _EVIDENCE = f"""
         SELECT v.id, coalesce(v.title,v.youtube_id) AS title, v.broadcast_date, v.duration_seconds
         FROM videos v WHERE v.broadcast_kind<>'no_stream' AND v.youtube_id<>'' AND v.duration_seconds>0
           AND (EXISTS (SELECT FROM segments s WHERE s.video_id=v.id)
-            OR EXISTS (SELECT FROM youtube_transcripts t JOIN youtube_segments y ON y.youtube_transcript_id=t.id
-                       WHERE t.video_id=v.id))
+            OR EXISTS ({CAPTION_SEGMENT_SQL}))
     ), hits AS MATERIALIZED (
-        SELECT e.*,v.broadcast_date,v.title FROM evidence e JOIN eligible v ON e.video_id=v.id
+        SELECT e.*,v.broadcast_date,v.title,v.duration_seconds FROM evidence e JOIN eligible v ON e.video_id=v.id
         WHERE (e.start_ms IS NULL AND e.end_ms IS NULL) OR (e.start_ms>=0 AND e.start_ms<v.duration_seconds*1000 AND e.end_ms>e.start_ms)
     ), picks AS MATERIALIZED (
         SELECT DISTINCT ON (video_id) * FROM hits WHERE :role='all' OR role=:role
@@ -133,13 +133,13 @@ _EVIDENCE = f"""
 # unrelated mentions eight hours apart. Count each broadcast only once.
 _RELATED = f"""
     , windows AS (
-        SELECT DISTINCT video_id, start_ms / 600000 AS bucket
+        SELECT DISTINCT video_id, duration_seconds, start_ms / 600000 AS bucket
         FROM hits WHERE start_ms IS NOT NULL
     ), neighbors AS (
         SELECT DISTINCT a.label_id, a.video_id FROM windows w
-        JOIN archive_label_assignments a ON a.video_id=w.video_id AND a.start_ms/600000=w.bucket
-        JOIN eligible v ON v.id=a.video_id
-        WHERE a.start_ms>=0 AND a.start_ms<v.duration_seconds*1000 AND a.end_ms>a.start_ms AND {PUBLIC_ASSIGNMENT}
+        JOIN archive_label_assignments a ON a.video_id=w.video_id
+          AND a.start_ms>=w.bucket*600000 AND a.start_ms<(w.bucket+1)*600000
+        WHERE a.start_ms<w.duration_seconds*1000 AND a.end_ms>a.start_ms AND {PUBLIC_ASSIGNMENT}
     ), roots AS (
         SELECT DISTINCT a.label_id, ({ASSIGNMENT_LABEL_ROOT}) AS root FROM (SELECT DISTINCT label_id FROM neighbors) a
     ), related AS (
