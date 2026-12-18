@@ -131,9 +131,7 @@ _EVIDENCE = f"""
     )
 """
 
-_PAGE = (
-    _EVIDENCE
-    + """
+_PAGE = _EVIDENCE + """
     , months AS (
         SELECT to_char(v.broadcast_date,'YYYY-MM') AS month, count(*) AS recordings, count(p.video_id) AS matched
         FROM eligible v LEFT JOIN picks p ON p.video_id=v.id
@@ -155,7 +153,6 @@ _PAGE = (
         (SELECT json_agg(r ORDER BY r.broadcast_date DESC NULLS LAST,r.video_id)
          FROM items r) AS items
 """
-)
 
 
 @router.get("/archive/entities/{key}", response_model=SubjectPage)
@@ -185,9 +182,9 @@ def subject_page(
         **subject,
         "parent": next((r for r in links if r["id"] == subject["parent_id"]), None),
         "children": [r for r in links if r["id"] != subject["parent_id"]],
-        "related": related_subjects(db, subject["id"])
-        if include_related and offset == 0 and not month and not role
-        else [],
+        "related": (
+            related_subjects(db, subject["id"]) if include_related and offset == 0 and not month and not role else []
+        ),
         "total": page["total"],
         "months": page["months"] or [],
         "roles": page["roles"] or {},

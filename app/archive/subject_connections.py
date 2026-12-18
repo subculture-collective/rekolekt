@@ -59,7 +59,7 @@ def refresh_subject_connections(db) -> int:
     # if a replacement fails. Serialize refreshes without blocking SELECTs.
     db.execute(text("LOCK TABLE archive_subject_connections IN SHARE ROW EXCLUSIVE MODE"))
     db.execute(text("DELETE FROM archive_subject_connections"))
-    return db.execute(text(_BUILD)).rowcount
+    return int(db.execute(text(_BUILD)).rowcount)
 
 
 def related_subjects(db, subject_id):
