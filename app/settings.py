@@ -335,6 +335,7 @@ class Settings(BaseSettings):
     # Model-backed archive enrichment. Disabled until explicitly enabled; new
     # model output remains a review candidate rather than public metadata.
     ARCHIVE_ENRICHMENT_ENABLED: bool = False
+    ARCHIVE_ENRICHMENT_ALLOW_CAPTION_ONLY: bool = False
     ARCHIVE_ENRICHMENT_PROVIDER: str = "openrouter"
     ARCHIVE_ENRICHMENT_MODEL: str = "deepseek/deepseek-v4-pro"
     # Empty delegates provider selection/failover to OpenRouter for this model.

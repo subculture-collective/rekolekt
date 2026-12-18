@@ -28,8 +28,18 @@ HANDLED_QUALITY_ERRORS = (
     "Published chapters must be at least 30 seconds long",
 )
 
-PRISTINE_SQL = """
-    v.state = 'completed' AND COALESCE(v.duration_seconds, 0) > 0
+ELIGIBLE_VIDEO_STATE_SQL = """
+    (v.state = 'completed' OR (
+        :allow_caption_only AND v.caption_ingest_state = 'completed'
+        AND EXISTS (
+            SELECT 1 FROM youtube_transcripts yt
+            JOIN youtube_segments ys ON ys.youtube_transcript_id=yt.id WHERE yt.video_id=v.id
+        )
+    ))
+"""
+
+PRISTINE_SQL = f"""
+    {ELIGIBLE_VIDEO_STATE_SQL} AND COALESCE(v.duration_seconds, 0) > 0
     AND COALESCE(v.title,'') NOT ILIKE '%NO STREAM TODAY%'
     AND EXISTS (
         SELECT 1 FROM transcript_blocks tb WHERE tb.video_id=v.id
@@ -46,13 +56,18 @@ PRISTINE_SQL = """
 """
 
 
-def params(model: str) -> dict[str, Any]:
-    return {"model": model, "prompt": PROMPT_VERSION, "max_attempts": MAX_ATTEMPTS}
+def params(model: str, allow_caption_only: bool = False) -> dict[str, Any]:
+    return {
+        "model": model,
+        "prompt": PROMPT_VERSION,
+        "max_attempts": MAX_ATTEMPTS,
+        "allow_caption_only": allow_caption_only,
+    }
 
 
-def discover_jobs(db: Any, model: str) -> int:
+def discover_jobs(db: Any, model: str, *, allow_caption_only: bool = False) -> int:
     """First scan is backfill; later discoveries are priority arrivals."""
-    values = params(model)
+    values = params(model, allow_caption_only)
     initialized = db.execute(
         text("""
             INSERT INTO archive_enrichment_queue_state(model,prompt) VALUES (:model,:prompt)
@@ -143,7 +158,10 @@ def reconcile_input_run(db: Any, model: str, run_id: str) -> dict[str, Any]:
     )
     if job["status"] not in ("retry", "parked") or str(job["last_run_id"]) != run_id:
         raise ValueError("run is not the latest inactive queue attempt")
-    if not db.execute(text(f"SELECT ({PRISTINE_SQL}) FROM videos v WHERE id=:video_id"), values).scalar_one():
+    if not db.execute(
+        text(f"SELECT ({PRISTINE_SQL}) FROM videos v WHERE id=:video_id"),
+        {**values, "allow_caption_only": True},
+    ).scalar_one():
         raise ValueError("existing review work is protected")
     try:
         preflight_video(db, str(row["video_id"]), 5_400_000)
@@ -235,8 +253,10 @@ def queue_status(db: Any, model: str) -> dict[str, Any]:
     }
 
 
-def next_job(db: Any, model: str, max_window_ms: int = 5_400_000) -> dict[str, Any]:
-    values = params(model)
+def next_job(
+    db: Any, model: str, max_window_ms: int = 5_400_000, *, allow_caption_only: bool = False
+) -> dict[str, Any]:
+    values = params(model, allow_caption_only)
     paused = db.execute(
         text("SELECT paused_reason FROM archive_enrichment_queue_state WHERE model=:model AND prompt=:prompt"),
         values,
@@ -287,15 +307,16 @@ def next_job(db: Any, model: str, max_window_ms: int = 5_400_000) -> dict[str, A
             FROM videos v WHERE v.id=j.video_id AND j.model=:model AND j.prompt=:prompt
               AND j.status IN ('pending','retry') AND NOT ({PRISTINE_SQL})
         """),
-        values,
+        {**values, "allow_caption_only": True},
     )
     row = (
         db.execute(
-            text("""
+            text(f"""
             SELECT j.video_id,j.attempts FROM archive_enrichment_jobs j
             JOIN videos v ON v.id=j.video_id
             WHERE j.model=:model AND j.prompt=:prompt AND j.status IN ('pending','retry')
               AND j.available_at<=now() AND j.attempts<:max_attempts
+              AND {ELIGIBLE_VIDEO_STATE_SQL}
               AND (CAST(:recovery_video AS uuid) IS NULL OR j.video_id=CAST(:recovery_video AS uuid))
             ORDER BY CASE WHEN j.status='retry' THEN 2 WHEN j.new_arrival THEN 0 ELSE 1 END,
                      v.uploaded_at DESC NULLS LAST,v.created_at DESC,v.id

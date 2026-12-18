@@ -4,6 +4,8 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.archive.entity_sql import LABEL_FAMILY
+from app.archive.public_labels import PUBLIC_LABEL
 from app.archive.transcript_selection import select_preferred_transcript
 
 from .extractors import extract_alias_candidates, extract_keyphrase_candidates, extract_title_alias_candidates
@@ -47,74 +49,38 @@ def _fetch_first_dict(result: Any) -> dict | None:
     return None if row is None else dict(row)
 
 
-def _table_columns(db: Any, table_name: str) -> set[str]:
-    try:
-        result = db.execute(
-            text("""
-                SELECT column_name
-                FROM information_schema.columns
-                WHERE table_name = :table_name
-                """),
-            {"table_name": table_name},
-        )
-        return {str(row["column_name"] if isinstance(row, dict) else row[0]) for row in _fetch_all_dicts(result)}
-    except Exception:
-        return set()
-
-
 def _load_existing_aliases(db: Any) -> list[dict]:
-    alias_columns = _table_columns(db, "archive_label_aliases")
-    select_columns = [
-        "l.id AS label_id",
-        "l.label",
-        "l.kind",
-        "l.status AS label_status",
-        "a.alias",
-        "a.normalized_alias",
-    ]
-    if "status" in alias_columns:
-        select_columns.append("a.status AS status")
-    if "is_ambiguous" in alias_columns:
-        select_columns.append("a.is_ambiguous AS is_ambiguous")
-
-    # Only curated labels or labels with an explicit human publish decision may
-    # seed future alias matches. Automatic keyphrases remain review candidates,
-    # but cannot bootstrap themselves into high-confidence canonical aliases.
-    where_clauses = [
-        "l.status = 'published'",
-        """(
-            l.source IN ('admin', 'seed', 'hybrid')
-            OR EXISTS (
-                SELECT 1
-                FROM archive_label_feedback AS f
-                WHERE f.label_id = l.id
-                  AND f.action IN ('approve', 'publish')
-            )
-        )""",
-    ]
-    if "status" in alias_columns:
-        where_clauses.append("a.status = 'active'")
-    # Treat duplicate normalized aliases as ambiguous even when an older import
-    # failed to maintain the denormalized is_ambiguous flag.
-    where_clauses.append("""
-        NOT EXISTS (
-            SELECT 1
-            FROM archive_label_aliases AS competing
-            WHERE competing.normalized_alias = a.normalized_alias
-              AND competing.label_id <> a.label_id
-              AND competing.status = 'active'
-        )
-    """)
-
+    # Use the name itself unless an editor has explicitly configured that
+    # spelling. Keep merged spellings tied to their original rows for undo.
+    # The extractor independently rejects collisions across public subjects.
     statement = text(f"""
-        SELECT {', '.join(select_columns)}
-        FROM archive_labels AS l
-        JOIN archive_label_aliases AS a ON a.label_id = l.id
-        WHERE {' AND '.join(where_clauses)}
-        ORDER BY l.label, a.alias
-        """)
-    result = db.execute(statement)
-    return _fetch_all_dicts(result)
+        WITH family AS MATERIALIZED (
+            SELECT l.id AS label_id,l.label,l.kind,l.status AS label_status,s.id AS original_id,s.label AS name,
+                   btrim(regexp_replace(lower(s.label), '[^a-z0-9]+', ' ', 'g')) AS normalized_name
+            FROM archive_labels AS l
+            JOIN LATERAL ({LABEL_FAMILY}) f ON TRUE
+            JOIN archive_labels s ON s.id=f.label_id
+            WHERE {PUBLIC_LABEL}
+        ), spellings AS (
+            SELECT f.label_id, f.label, f.kind, f.label_status, a.alias, a.normalized_alias, a.status, a.is_ambiguous
+            FROM family f JOIN archive_label_aliases a ON a.label_id=f.original_id WHERE a.status='active'
+            UNION ALL
+            SELECT f.label_id, f.label, f.kind, f.label_status, f.name, f.normalized_name, 'active', false
+            FROM family f WHERE NOT EXISTS (
+                SELECT 1 FROM archive_label_aliases a
+                WHERE a.label_id=f.original_id AND a.normalized_alias=f.normalized_name
+            )
+        )
+        SELECT * FROM spellings a WHERE NOT EXISTS (
+            SELECT 1 FROM archive_label_aliases competing
+            WHERE competing.normalized_alias=a.normalized_alias AND competing.status='active'
+              AND NOT EXISTS (
+                  SELECT FROM family f WHERE f.original_id=competing.label_id AND f.label_id=a.label_id
+              )
+        )
+        ORDER BY label, alias
+    """)
+    return _fetch_all_dicts(db.execute(statement))
 
 
 def _load_policy(db: Any, label_kind: str, unit_type: str, extraction_tier: str) -> dict:
@@ -179,6 +145,53 @@ def _load_preferred_source_segments(db: Any, video_id: str) -> tuple[str, list[d
     return selected.source, selected.segments
 
 
+DETERMINISTIC_LABEL_VERSION = "canonical-alias-v1"
+
+
+def pending_canonical_label_videos(
+    db: Any, *, limit: int, recent_only: bool = False, video_id: str | None = None
+) -> list[str]:
+    rows = db.execute(
+        text("""
+            SELECT CAST(v.id AS text)
+            FROM videos v
+            WHERE (CAST(:video_id AS uuid) IS NULL OR v.id = CAST(:video_id AS uuid))
+              AND (NOT :recent_only OR v.updated_at >= now() - interval '7 days')
+              AND COALESCE(v.duration_seconds, 0) > 0
+              AND COALESCE(v.title, '') NOT ILIKE '%NO STREAM TODAY%'
+              AND (
+                  (v.state = 'completed' AND EXISTS (SELECT 1 FROM segments s WHERE s.video_id = v.id))
+                  OR (v.caption_ingest_state = 'completed' AND EXISTS (
+                      SELECT 1 FROM youtube_transcripts yt
+                      JOIN youtube_segments ys ON ys.youtube_transcript_id = yt.id WHERE yt.video_id = v.id
+                  ))
+              )
+              AND (CAST(:video_id AS uuid) IS NOT NULL OR NOT EXISTS (
+                  SELECT 1 FROM archive_extraction_runs r WHERE r.video_id = v.id
+                  AND r.model_name = 'deterministic' AND r.prompt_version = :version AND r.status = 'completed'
+              ))
+            ORDER BY v.updated_at DESC NULLS LAST, v.id
+            LIMIT :limit
+        """),
+        {"video_id": video_id, "recent_only": recent_only, "version": DETERMINISTIC_LABEL_VERSION, "limit": limit},
+    ).scalars()
+    return list(rows)
+
+
+def recognize_canonical_labels(db: Any, video_id: str, *, repeat: bool = False) -> dict:
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"canonical-labels:{video_id}"})
+    prev = db.execute(
+        text("""
+            SELECT EXISTS (SELECT 1 FROM archive_extraction_runs WHERE video_id = :video_id
+                           AND model_name = 'deterministic' AND prompt_version = :version AND status = 'completed')
+        """),
+        {"video_id": video_id, "version": DETERMINISTIC_LABEL_VERSION},
+    ).scalar_one()
+    if prev and not repeat:
+        return {"video_id": video_id, "status": "already_completed"}
+    return extract_labels_for_video(db, video_id, prompt_version=DETERMINISTIC_LABEL_VERSION)
+
+
 def extract_labels_for_video(
     db: Any,
     video_id: str,
@@ -187,6 +200,7 @@ def extract_labels_for_video(
     title_only: bool = False,
     include_keyphrases: bool = False,
     run_id: str | None = None,
+    prompt_version: str | None = None,
 ) -> dict:
     run_scope = "video_title" if title_only else "video"
     if run_id is None:
@@ -196,6 +210,7 @@ def extract_labels_for_video(
             extraction_tier=extraction_tier,
             video_id=video_id,
             model_name="deterministic",
+            prompt_version=prompt_version,
         )
     metrics = {"windows": 0, "candidates": 0, "assignments": 0}
 
@@ -267,7 +282,9 @@ def extract_labels_for_video(
                 )
 
             label_status = "published" if assignment_status == "auto_published" else "candidate"
-            label_id = upsert_label_candidate(
+            # Never re-slug a recognized name or copy inherited aliases back
+            # onto the surviving label. Both would create drift after an undo.
+            label_id = candidate.label_id or upsert_label_candidate(
                 db,
                 label=candidate.label,
                 kind=candidate.kind,

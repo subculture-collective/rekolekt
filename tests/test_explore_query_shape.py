@@ -15,10 +15,9 @@ def test_published_label_cards_rank_evidence_per_label():
     statement, params = db.execute.call_args.args
     sql = str(statement)
     assert "CROSS JOIN LATERAL" in sql
-    assert "a.label_id = l.id" in sql
+    assert "a.label_id = family.label_id" in sql
     assert "l.source IN ('admin', 'seed', 'hybrid')" in sql
-    assert "COUNT(*) OVER () AS label_assignment_count" in sql
+    assert "COUNT(DISTINCT a.video_id) AS total_videos" in sql
     assert "(v.broadcast_date::timestamp AT TIME ZONE 'UTC') >= :date_from" in sql
-    assert "LIMIT :per_label_limit" in sql
-    assert params["per_label_limit"] == 2
-    assert params["limit"] == 64
+    assert "LIMIT 2" in sql
+    assert params["limit"] == 8

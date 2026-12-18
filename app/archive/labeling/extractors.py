@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from app.archive.intelligence_repository import alias_matches_text
 from app.settings import settings
 
-from .normalization import is_junk_phrase, normalize_label, normalized_alias
+from .normalization import is_junk_phrase, is_safe_entity_alias, normalize_label, normalized_alias
 from .types import LabelCandidate
 
 
@@ -40,11 +40,7 @@ def _usable_aliases(aliases: list[dict]) -> tuple[dict[str, dict], dict[str, set
         if len(label_ids_by_alias[alias_value]) != 1:
             continue
         kind = str(alias_row.get("kind") or "topic").lower()
-        canonical_alias = normalized_alias(str(alias_row.get("label") or ""))
-        # One-word nicknames are too collision-prone for automatic person
-        # detection. Keep a one-word handle only when it is itself the canonical
-        # display name (YourRage, Valkyrae, Pokimane, and similar handles).
-        if kind == "person" and " " not in alias_value and alias_value != canonical_alias:
+        if not is_safe_entity_alias(alias_value, str(alias_row.get("label") or ""), kind):
             continue
         label_rows[label_id] = alias_row
         alias_terms_by_label[label_id].add(alias_value)
@@ -192,6 +188,7 @@ def extract_alias_candidates(windows: list[dict], aliases: list[dict]) -> list[L
 
         candidates.append(
             LabelCandidate(
+                label_id=label_id,
                 label=normalize_label(str(row.get("label") or label_id)),
                 kind=str(row.get("kind") or "topic"),
                 aliases=alias_terms,
@@ -330,6 +327,7 @@ def extract_title_alias_candidates(video: dict, aliases: list[dict]) -> list[Lab
         person_role = infer_person_title_role(title, matches[0]) if kind == "person" else None
         candidates.append(
             LabelCandidate(
+                label_id=label_id,
                 label=normalize_label(str(row.get("label") or label_id)),
                 kind=kind,
                 aliases=tuple(sorted(alias_terms_by_label[label_id])),

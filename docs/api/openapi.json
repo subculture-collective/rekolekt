@@ -224,6 +224,47 @@
         "title": "AccountUserResponse",
         "type": "object"
       },
+      "AliasUpdate": {
+        "properties": {
+          "alias": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Alias",
+            "type": "string"
+          },
+          "is_ambiguous": {
+            "default": false,
+            "title": "Is Ambiguous",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "default": "active",
+            "enum": [
+              "active",
+              "inactive"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alias"
+        ],
+        "title": "AliasUpdate",
+        "type": "object"
+      },
       "AnalyticsEventBatchInput": {
         "description": "Bounded analytics batch envelope.",
         "properties": {
@@ -2991,6 +3032,64 @@
         "title": "ArchiveVideoTagUpdate",
         "type": "object"
       },
+      "AssignmentModeration": {
+        "properties": {
+          "action": {
+            "enum": [
+              "hide",
+              "reject"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "AssignmentModeration",
+        "type": "object"
+      },
+      "AssignmentPromotion": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "tier": {
+            "enum": [
+              "gold",
+              "silver"
+            ],
+            "title": "Tier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tier"
+        ],
+        "title": "AssignmentPromotion",
+        "type": "object"
+      },
       "AuthMeResponse": {
         "properties": {
           "capabilities": {
@@ -3846,6 +3945,34 @@
         "title": "CommunityTimeline",
         "type": "object"
       },
+      "Connection": {
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "recordings": {
+            "title": "Recordings",
+            "type": "integer"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "label",
+          "kind",
+          "recordings"
+        ],
+        "title": "Connection",
+        "type": "object"
+      },
       "CorrectionMark": {
         "description": "A segment range showing an accepted user correction instead of the machine text.",
         "properties": {
@@ -3871,6 +3998,29 @@
           "machine_text"
         ],
         "title": "CorrectionMark",
+        "type": "object"
+      },
+      "Coverage": {
+        "properties": {
+          "matched": {
+            "title": "Matched",
+            "type": "integer"
+          },
+          "month": {
+            "title": "Month",
+            "type": "string"
+          },
+          "recordings": {
+            "title": "Recordings",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "month",
+          "recordings",
+          "matched"
+        ],
+        "title": "Coverage",
         "type": "object"
       },
       "CreateAPIKeyRequest": {
@@ -3942,6 +4092,454 @@
           "csrf_token"
         ],
         "title": "CsrfTokenResponse",
+        "type": "object"
+      },
+      "EditorialChange": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "EditorialChange",
+        "type": "object"
+      },
+      "Entity": {
+        "properties": {
+          "canonical_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canonical Id"
+          },
+          "confidence_score": {
+            "description": "Confidence score",
+            "title": "Confidence Score",
+            "type": "number"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional label description",
+            "title": "Description"
+          },
+          "id": {
+            "description": "Label identifier",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Label kind",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "description": "Label text",
+            "title": "Label",
+            "type": "string"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "publish_tier": {
+            "description": "Publishing tier",
+            "title": "Publish Tier",
+            "type": "string"
+          },
+          "slug": {
+            "description": "Stable label slug",
+            "title": "Slug",
+            "type": "string"
+          },
+          "source": {
+            "description": "Label source",
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "description": "Label lifecycle status",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "label",
+          "kind",
+          "status",
+          "source",
+          "publish_tier",
+          "confidence_score"
+        ],
+        "title": "Entity",
+        "type": "object"
+      },
+      "EntityAlias": {
+        "properties": {
+          "alias": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Alias",
+            "type": "string"
+          },
+          "is_ambiguous": {
+            "default": false,
+            "title": "Is Ambiguous",
+            "type": "boolean"
+          },
+          "status": {
+            "default": "active",
+            "enum": [
+              "active",
+              "inactive"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alias"
+        ],
+        "title": "EntityAlias",
+        "type": "object"
+      },
+      "EntityCreate": {
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "kind": {
+            "enum": [
+              "topic",
+              "person",
+              "series",
+              "category",
+              "event",
+              "game",
+              "org",
+              "meme",
+              "place",
+              "issue"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "label",
+          "kind"
+        ],
+        "title": "EntityCreate",
+        "type": "object"
+      },
+      "EntityDetail": {
+        "properties": {
+          "aliases": {
+            "items": {
+              "$ref": "#/components/schemas/EntityAlias"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "canonical_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canonical Id"
+          },
+          "confidence_score": {
+            "description": "Confidence score",
+            "title": "Confidence Score",
+            "type": "number"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional label description",
+            "title": "Description"
+          },
+          "history": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "id": {
+            "description": "Label identifier",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Label kind",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "description": "Label text",
+            "title": "Label",
+            "type": "string"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "publication_approved": {
+            "title": "Publication Approved",
+            "type": "boolean"
+          },
+          "publish_tier": {
+            "description": "Publishing tier",
+            "title": "Publish Tier",
+            "type": "string"
+          },
+          "slug": {
+            "description": "Stable label slug",
+            "title": "Slug",
+            "type": "string"
+          },
+          "source": {
+            "description": "Label source",
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "description": "Label lifecycle status",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "label",
+          "kind",
+          "status",
+          "source",
+          "publish_tier",
+          "confidence_score",
+          "aliases",
+          "history",
+          "publication_approved"
+        ],
+        "title": "EntityDetail",
+        "type": "object"
+      },
+      "EntityMerge": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "target_id": {
+            "format": "uuid",
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_id"
+        ],
+        "title": "EntityMerge",
+        "type": "object"
+      },
+      "EntityPage": {
+        "properties": {
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Entity"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "has_more"
+        ],
+        "title": "EntityPage",
+        "type": "object"
+      },
+      "EntityUpdate": {
+        "properties": {
+          "approve_publication": {
+            "default": false,
+            "title": "Approve Publication",
+            "type": "boolean"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "candidate",
+                  "review",
+                  "published",
+                  "hidden",
+                  "rejected"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "title": "EntityUpdate",
         "type": "object"
       },
       "EpisodeSearchGroup": {
@@ -4562,6 +5160,85 @@
         "title": "HandoffTranscript",
         "type": "object"
       },
+      "Health": {
+        "properties": {
+          "attempt_limit": {
+            "title": "Attempt Limit",
+            "type": "integer"
+          },
+          "chaptered": {
+            "title": "Chaptered",
+            "type": "integer"
+          },
+          "daily_limit": {
+            "title": "Daily Limit",
+            "type": "number"
+          },
+          "jobs": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Jobs",
+            "type": "object"
+          },
+          "latest_success": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Success"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "recordings": {
+            "title": "Recordings",
+            "type": "integer"
+          },
+          "review": {
+            "title": "Review",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "usage": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Usage",
+            "type": "object"
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "jobs",
+          "usage",
+          "daily_limit",
+          "attempt_limit",
+          "latest_success",
+          "recordings",
+          "chaptered",
+          "review"
+        ],
+        "title": "Health",
+        "type": "object"
+      },
       "HighlightRange": {
         "description": "A half-open highlighted span measured in Unicode code points.",
         "properties": {
@@ -5010,6 +5687,57 @@
           "authorization_url"
         ],
         "title": "LinkResponse",
+        "type": "object"
+      },
+      "ManualEvidence": {
+        "properties": {
+          "person_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "subject",
+                  "mentioned",
+                  "guest",
+                  "caller",
+                  "host"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Role"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "start_ms": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Start Ms",
+            "type": "integer"
+          },
+          "video_id": {
+            "format": "uuid",
+            "title": "Video Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_id",
+          "start_ms"
+        ],
+        "title": "ManualEvidence",
         "type": "object"
       },
       "MentionMap": {
@@ -6161,6 +6889,84 @@
           "reason"
         ],
         "title": "Reason",
+        "type": "object"
+      },
+      "Recording": {
+        "properties": {
+          "broadcast_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Broadcast Date"
+          },
+          "chapter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter"
+          },
+          "role": {
+            "enum": [
+              "appearance",
+              "subject",
+              "mention"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "snippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snippet"
+          },
+          "start_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Ms"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "video_id": {
+            "format": "uuid",
+            "title": "Video Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_id",
+          "title",
+          "broadcast_date",
+          "start_ms",
+          "role",
+          "chapter",
+          "snippet"
+        ],
+        "title": "Recording",
         "type": "object"
       },
       "RelatedEpisode": {
@@ -7431,6 +8237,127 @@
           "items"
         ],
         "title": "SpeakerVoiceReferenceListResponse",
+        "type": "object"
+      },
+      "Subject": {
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "label",
+          "kind"
+        ],
+        "title": "Subject",
+        "type": "object"
+      },
+      "SubjectPage": {
+        "properties": {
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/Subject"
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Recording"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "months": {
+            "items": {
+              "$ref": "#/components/schemas/Coverage"
+            },
+            "title": "Months",
+            "type": "array"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Subject"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "related": {
+            "items": {
+              "$ref": "#/components/schemas/Connection"
+            },
+            "title": "Related",
+            "type": "array"
+          },
+          "roles": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "appearance",
+                "subject",
+                "mention"
+              ]
+            },
+            "title": "Roles",
+            "type": "object"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slug",
+          "label",
+          "kind",
+          "description",
+          "parent",
+          "children",
+          "related",
+          "roles",
+          "total",
+          "items",
+          "months"
+        ],
+        "title": "SubjectPage",
         "type": "object"
       },
       "SupportConfig": {
@@ -9523,6 +10450,610 @@
           }
         },
         "summary": "Generate grounded enrichment candidates (Admin)",
+        "tags": [
+          "Archive"
+        ]
+      }
+    },
+    "/admin/archive/entities": {
+      "get": {
+        "operationId": "list_entities_admin_archive_entities_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "topic",
+                    "person",
+                    "series",
+                    "category",
+                    "event",
+                    "game",
+                    "org",
+                    "meme",
+                    "place",
+                    "issue"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 20,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Entities",
+        "tags": [
+          "Archive editorial"
+        ]
+      },
+      "post": {
+        "operationId": "create_entity_admin_archive_entities_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Entity",
+        "tags": [
+          "Archive editorial"
+        ]
+      }
+    },
+    "/admin/archive/entities/{label_id}": {
+      "get": {
+        "operationId": "get_entity_admin_archive_entities__label_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "label_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Label Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Entity",
+        "tags": [
+          "Archive editorial"
+        ]
+      },
+      "patch": {
+        "operationId": "update_entity_admin_archive_entities__label_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "label_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Label Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Entity",
+        "tags": [
+          "Archive editorial"
+        ]
+      }
+    },
+    "/admin/archive/entities/{label_id}/aliases": {
+      "put": {
+        "operationId": "update_alias_admin_archive_entities__label_id__aliases_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "label_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Label Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AliasUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Alias",
+        "tags": [
+          "Archive editorial"
+        ]
+      }
+    },
+    "/admin/archive/entities/{label_id}/assignments": {
+      "post": {
+        "operationId": "add_manual_evidence_admin_archive_entities__label_id__assignments_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "label_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Label Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualEvidence"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Manual Evidence",
+        "tags": [
+          "Archive editorial"
+        ]
+      }
+    },
+    "/admin/archive/entities/{label_id}/assignments/{assignment_id}/moderate": {
+      "post": {
+        "operationId": "moderate_assignment_admin_archive_entities__label_id__assignments__assignment_id__moderate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "label_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Label Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "assignment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Assignment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignmentModeration"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Moderate Assignment",
+        "tags": [
+          "Archive editorial"
+        ]
+      }
+    },
+    "/admin/archive/entities/{label_id}/assignments/{assignment_id}/promote": {
+      "post": {
+        "operationId": "promote_assignment_admin_archive_entities__label_id__assignments__assignment_id__promote_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "label_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Label Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "assignment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Assignment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignmentPromotion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Promote Assignment",
+        "tags": [
+          "Archive editorial"
+        ]
+      }
+    },
+    "/admin/archive/entities/{label_id}/merge": {
+      "post": {
+        "operationId": "merge_entity_admin_archive_entities__label_id__merge_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "label_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Label Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityMerge"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Merge Entity",
+        "tags": [
+          "Archive editorial"
+        ]
+      }
+    },
+    "/admin/archive/entities/{label_id}/undo": {
+      "post": {
+        "operationId": "undo_entity_change_admin_archive_entities__label_id__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "label_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Label Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditorialChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Undo Entity Change",
+        "tags": [
+          "Archive editorial"
+        ]
+      }
+    },
+    "/admin/archive/intelligence": {
+      "get": {
+        "operationId": "intelligence_health_admin_archive_intelligence_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Intelligence Health",
         "tags": [
           "Archive"
         ]
@@ -12473,6 +14004,25 @@
               "description": "Opaque cursor returned by the previous page",
               "title": "Cursor"
             }
+          },
+          {
+            "description": "Filter topic labels, slugs, and active aliases",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 120,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter topic labels, slugs, and active aliases",
+              "title": "Q"
+            }
           }
         ],
         "responses": {
@@ -12498,6 +14048,110 @@
           }
         },
         "summary": "Browse deterministic topic or transcript-moment discovery",
+        "tags": [
+          "Archive"
+        ]
+      }
+    },
+    "/archive/entities/{key}": {
+      "get": {
+        "operationId": "subject_page_archive_entities__key__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "role",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "appearance",
+                    "subject",
+                    "mention"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Role"
+            }
+          },
+          {
+            "in": "query",
+            "name": "month",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Month"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 8,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 1000000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubjectPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Subject Page",
         "tags": [
           "Archive"
         ]

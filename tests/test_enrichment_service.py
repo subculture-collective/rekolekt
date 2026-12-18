@@ -271,13 +271,22 @@ def test_persist_enrichment_writes_review_candidates_with_grounded_labels():
     assert all(label["status"] == "candidate" and label["publish_tier"] == "bronze" for label in labels)
     assert all(item["status"] == "candidate" and item["source"] == "llm" for item in assignments)
     assert all(item["evidence"] for item in assignments)
+    chapter_assignments = [item for item in assignments if item["unit_type"] == "chapter"]
+    assert len(chapter_assignments) == 2
+    assert {item["label_id"] for item in chapter_assignments} == {"label-2", "label-3"}
+    assert all(item["chapter_id"] for item in chapter_assignments)
+    assert [(item["start_ms"], item["end_ms"]) for item in chapter_assignments] == [
+        (0, 600_000),
+        (600_000, 1_200_000),
+    ]
     category = next(label for label in labels if label["kind"] == "category")
     assert category["status"] == "candidate" and category["publish_tier"] == "bronze"
     assert metrics == {
         "chapters": 2,
         "categories": 1,
         "labels": 5,
-        "assignments": 5,
+        "assignments": 7,
+        "chapter_assignments": 2,
         "skipped_ungrounded_labels": 1,
         "skipped_duplicate_labels": 0,
         "skipped_refused_labels": 0,
@@ -576,6 +585,7 @@ def _grounding_result(episode, chapters):
         ("Trump's tariffs", True),
         ("Israel-Gaza war", True),
         ("tenant unions", True),
+        ("Trump imports hit", False),
         ("money", False),
         ("ceasefire", True),
         ("unsupported invention", False),
@@ -598,7 +608,8 @@ def test_label_grounding_normalizes_text_and_searches_all_blocks(label, grounded
                 "block_index": 1,
                 "start_ms": 600_000,
                 "end_ms": 1_200_000,
-                "text": "Trump tariffs hit imports; the tenant union met again.",
+                "text": ("unrelated transcript filler " * 50)
+                + "Trump tariffs hit imports; the tenant union met again.",
             },
             {
                 "block_index": 2,
@@ -614,6 +625,9 @@ def test_label_grounding_normalizes_text_and_searches_all_blocks(label, grounded
     ]
     evidence = _grounded_label_evidence(label, episode, _grounding_result(episode, chapters))
     assert bool(evidence) is grounded
+    if label == "Trump's tariffs":
+        assert "Trump tariffs" in evidence[0]["text"]
+        assert len(evidence[0]["text"]) <= 500
 
 
 def test_coverage_gate_accepts_contiguous_chapters_without_a_seam_start():

@@ -31,9 +31,11 @@ def test_continuous_signal_stops_before_next_video(monkeypatch, phase):
     selected = []
     monkeypatch.setattr(cli.signal, "signal", lambda number, handler: handlers.setdefault(number, handler))
     monkeypatch.setattr(cli, "SessionLocal", lambda: SimpleNamespace(close=lambda: None))
-    monkeypatch.setattr(cli, "discover_jobs", lambda *_args: None)
+    monkeypatch.setattr(cli, "discover_jobs", lambda *_args, allow_caption_only: None)
     monkeypatch.setattr(
-        cli, "next_job", lambda *_args: selected.append(phase) or {"status": phase, "video_id": "video-1"}
+        cli,
+        "next_job",
+        lambda *_args, allow_caption_only: selected.append(phase) or {"status": phase, "video_id": "video-1"},
     )
     monkeypatch.setattr(cli, "finish_job", lambda *_args: finished.append(True))
 
@@ -163,6 +165,7 @@ def test_selector_binds_current_provenance_and_failure_cooldown() -> None:
         "model": "model-v1",
         "prompt": "prompt-v2",
         "failure_cooldown_seconds": 7200,
+        "allow_caption_only": False,
     }
 
 
@@ -191,6 +194,7 @@ def test_requested_selector_requires_pristine_exact_video() -> None:
         "model": "model-v1",
         "prompt": "prompt-v2",
         "failure_cooldown_seconds": 7200,
+        "allow_caption_only": False,
     }
 
 

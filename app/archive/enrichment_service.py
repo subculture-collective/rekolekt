@@ -13,7 +13,7 @@ from .enrichment_exporter import export_enrichment_input
 from .enrichment_preflight import validate_enrichment_input
 from .enrichment_queue import OWNER_LOCK
 from .enrichment_runner import EpisodeInput
-from .labeling.normalization import folded_terms, slugify_label
+from .labeling.normalization import folded_term_spans, folded_terms, slugify_label
 from .labeling.quality import assess_label_quality
 from .labeling.repository import (
     create_extraction_run,
@@ -106,6 +106,10 @@ def validate_stored_candidates(db: Any, video_id: str, run_id: str, metrics: dic
           (SELECT count(*) FROM archive_label_assignments WHERE video_id=:video AND run_id=:run
             AND evidence->0->>'extractor'='llm_category'
             AND (component_scores->>'controlled_taxonomy')::numeric=1) categories,
+          (SELECT count(*) FROM archive_label_assignments a
+            JOIN archive_video_chapters c ON c.id=a.chapter_id AND c.video_id=a.video_id AND c.run_id=a.run_id
+            WHERE a.video_id=:video AND a.run_id=:run AND a.unit_type='chapter'
+              AND c.start_ms<=a.start_ms AND a.start_ms<a.end_ms AND a.end_ms<=c.end_ms) chapter_assignments,
           NOT EXISTS (SELECT 1 FROM archive_video_chapters WHERE video_id=:video AND run_id=:run
                        AND (status<>'candidate' OR source<>'automatic'))
           AND NOT EXISTS (SELECT 1 FROM archive_label_assignments WHERE video_id=:video AND run_id=:run
@@ -116,17 +120,29 @@ def validate_stored_candidates(db: Any, video_id: str, run_id: str, metrics: dic
         .mappings()
         .one()
     )
-    if not stored["review_only"] or any(
-        stored[key] != metrics[key] for key in ("chapters", "assignments", "labels", "categories")
-    ):
+    counts = ("chapters", "assignments", "labels", "categories", "chapter_assignments")
+    if not stored["review_only"] or any(stored[key] != metrics.get(key, 0) for key in counts):
         raise RuntimeError("archive enrichment quality gate: stored candidates do not match generation metrics")
 
 
 _LABEL_STOPWORDS = {"a", "an", "and", "for", "from", "in", "of", "on", "the", "to", "with"}
 
 
-def _tokens(value: str) -> set[str]:
-    return {term for term in folded_terms(value) if term not in _LABEL_STOPWORDS}
+def _phrase_excerpt(value: str, phrase: list[str]) -> str | None:
+    if not phrase:
+        return None
+    spans = folded_term_spans(value)
+    terms = [term for term, _, _ in spans]
+    for index, term in enumerate(terms):
+        if term == phrase[0] and terms[index : index + len(phrase)] == phrase:
+            match_start = spans[index][1]
+            match_end = spans[index + len(phrase) - 1][2]
+            if match_end - match_start > 140:
+                continue
+            start = max(0, match_start - 180)
+            end = min(len(value), match_end + 180)
+            return value[start:end].strip()
+    return None
 
 
 def _grounded_label_evidence(
@@ -134,17 +150,18 @@ def _grounded_label_evidence(
     episode: EpisodeInput,
     result: OpenRouterEpisodeResult,
 ) -> list[dict[str, Any]]:
-    """Cite transcript blocks that contain every term of the label.
+    """Find transcript blocks that contain the normalized phrase in order.
 
     Search the whole transcript, not only chapter citations. A single-word
     label must appear in at least two blocks, so one passing mention of a
     generic word does not ground it.
     """
-    label_tokens = _tokens(label)
-    if not label_tokens:
+    phrase = folded_terms(label)
+    significant = [term for term in phrase if term not in _LABEL_STOPWORDS]
+    if not significant:
         return []
-    supporting = [block for block in episode.blocks if label_tokens <= _tokens(block.text)]
-    if len(supporting) < (2 if len(label_tokens) == 1 else 1):
+    supporting = [(block, excerpt) for block in episode.blocks if (excerpt := _phrase_excerpt(block.text, phrase))]
+    if len(supporting) < (2 if len(significant) == 1 else 1):
         return []
     return [
         {
@@ -153,11 +170,11 @@ def _grounded_label_evidence(
             "block_index": block.block_index,
             "start_ms": block.start_ms,
             "end_ms": block.end_ms,
-            "text": block.text[:500],
+            "text": excerpt,
             "model": result.model,
             "prompt_version": result.prompt_version,
         }
-        for block in supporting[:3]
+        for block, excerpt in supporting
     ]
 
 
@@ -243,13 +260,14 @@ def persist_enrichment_candidates(
             """),
         {"video_id": episode.video_id},
     )
+    chapter_ids: list[str] = []
+    block_by_index = {block.block_index: block for block in episode.blocks}
     for index, chapter in enumerate(result.candidate.chapters):
         end_ms = (
             result.candidate.chapters[index + 1].start_ms
             if index + 1 < len(result.candidate.chapters)
             else episode.duration_ms
         )
-        block_by_index = {block.block_index: block for block in episode.blocks}
         chapter_evidence = [
             {
                 "block_index": block.block_index,
@@ -260,7 +278,7 @@ def persist_enrichment_candidates(
             for block_index in chapter.evidence_block_indexes
             if (block := block_by_index.get(block_index)) is not None
         ]
-        _extract_id(
+        chapter_id = _extract_id(
             db.execute(
                 text("""
                     INSERT INTO archive_video_chapters (
@@ -295,6 +313,7 @@ def persist_enrichment_candidates(
                 },
             ).first()
         )
+        chapter_ids.append(chapter_id)
 
     metrics = {
         "chapters": len(result.candidate.chapters),
@@ -306,12 +325,12 @@ def persist_enrichment_candidates(
         "skipped_refused_labels": 0,
         "skipped_low_quality_labels": 0,
         "held_for_review_labels": 0,
+        "chapter_assignments": 0,
     }
     assigned_slugs: set[str] = set()
     assigned_ids: set[str] = set()
-    block_by_index = {block.block_index: block for block in episode.blocks}
     for category in result.candidate.categories:
-        evidence = [
+        category_evidence = [
             {
                 "extractor": "llm_category",
                 "video_id": episode.video_id,
@@ -337,7 +356,7 @@ def persist_enrichment_candidates(
             status="candidate",
             publish_tier="bronze",
             confidence_score=0.75,
-            evidence=evidence,
+            evidence=category_evidence,
             source="llm",
             run_id=run_id,
             component_scores={"controlled_taxonomy": 1.0, "llm_grounded": 1.0},
@@ -347,10 +366,13 @@ def persist_enrichment_candidates(
         metrics["assignments"] += 1
         assigned_ids.add(label_id)
         assigned_slugs.add(slugify_label(CATEGORY_LABELS[category.slug]))
+    subject_count = len(result.candidate.subjects)
     labels = [*result.candidate.subjects, *result.candidate.keywords]
-    for label in labels:
+    assigned_phrases: set[tuple[str, ...]] = set()
+    for index, label in enumerate(labels):
         slug = slugify_label(label)
-        if slug in assigned_slugs:
+        phrase = tuple(folded_terms(label))
+        if slug in assigned_slugs or phrase in assigned_phrases:
             # Categories own their assignment identity. Do not even upsert the
             # label: that could demote an automatic category to kind='topic'.
             # Use the repository's slug normalization, not display-string equality.
@@ -382,7 +404,7 @@ def persist_enrichment_candidates(
             status="candidate",
             publish_tier="bronze",
             confidence_score=0.75,
-            evidence=evidence,
+            evidence=evidence[:3],
             source="llm",
             run_id=run_id,
             component_scores={"llm_grounded": 1.0, **({"quality_review": 1.0} if held else {})},
@@ -392,6 +414,40 @@ def persist_enrichment_candidates(
         metrics["held_for_review_labels"] += held
         assigned_ids.add(label_id)
         assigned_slugs.add(slug)
+        assigned_phrases.add(phrase)
+        if index >= subject_count or held:
+            continue
+        for chapter_index, chapter in enumerate(result.candidate.chapters):
+            end_ms = (
+                result.candidate.chapters[chapter_index + 1].start_ms
+                if chapter_index + 1 < len(chapter_ids)
+                else episode.duration_ms
+            )
+            # A crossing transcript block gives no reliable position on either side.
+            chapter_evidence = [
+                item for item in evidence if chapter.start_ms <= item["start_ms"] and item["end_ms"] <= end_ms
+            ]
+            cited = [item for item in chapter_evidence if item["block_index"] in chapter.evidence_block_indexes]
+            if not cited or (len(chapter_evidence) < 2 and not _phrase_excerpt(chapter.title, list(phrase))):
+                continue
+            deps.insert_assignment(
+                db,
+                label_id=label_id,
+                video_id=episode.video_id,
+                unit_type="chapter",
+                chapter_id=chapter_ids[chapter_index],
+                start_ms=cited[0]["start_ms"],
+                end_ms=cited[0]["end_ms"],
+                status="candidate",
+                publish_tier="bronze",
+                confidence_score=0.75,
+                evidence=(cited + [item for item in chapter_evidence if item not in cited])[:3],
+                source="llm",
+                run_id=run_id,
+                component_scores={"llm_grounded": 1.0, "chapter_topic": 1.0},
+            )
+            metrics["chapter_assignments"] += 1
+            metrics["assignments"] += 1
     return metrics
 
 
