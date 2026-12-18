@@ -341,6 +341,13 @@ class Settings(BaseSettings):
     # Empty delegates provider selection/failover to OpenRouter for this model.
     ARCHIVE_ENRICHMENT_OPENROUTER_PROVIDER_ONLY: str = Field(default="", pattern=r"^(?:[a-z][a-z0-9/-]*)?$")
     OPENROUTER_API_KEY: str = ""
+    ARCHIVE_FREE_ROUTES: str = ""
+    ARCHIVE_FREE_REVIEW_ROUTES: str = ""
+    ARCHIVE_FREE_OPENROUTER_REQUESTS: int = Field(default=50, ge=1, le=1000)
+    ARCHIVE_FREE_CLOUDFLARE_NEURONS: int = Field(default=10000, ge=1, le=10000)
+    ARCHIVE_FREE_CLOUDFLARE_ACCOUNT_ID: str = ""
+    ARCHIVE_FREE_CLOUDFLARE_API_TOKEN: str = Field(default="", repr=False)
+    ARCHIVE_FREE_CLOUDFLARE_FREE_PLAN: bool = False
     ARCHIVE_ENRICHMENT_MAX_WINDOW_MINUTES: int = Field(default=90, ge=30, le=120)
     ARCHIVE_ENRICHMENT_TIMEOUT_SECONDS: float = Field(default=300.0, ge=30.0, le=900.0)
     ARCHIVE_ENRICHMENT_MAX_COST_USD_PER_VIDEO: float = Field(default=1.0, gt=0.0, le=10.0)
@@ -585,9 +592,16 @@ def validate_production_settings(config: Settings | None = None) -> None:
         errors.append("DATABASE_URL must use a non-default database password in production.")
 
     if cfg.ARCHIVE_ENRICHMENT_ENABLED:
-        if cfg.ARCHIVE_ENRICHMENT_PROVIDER != "openrouter":
-            errors.append("ARCHIVE_ENRICHMENT_PROVIDER must be openrouter when archive enrichment is enabled.")
-        if not _has_value(cfg.OPENROUTER_API_KEY):
+        if cfg.ARCHIVE_ENRICHMENT_PROVIDER == "free":
+            from .archive.free_routing import validate_free_config
+
+            try:
+                validate_free_config(cfg)
+            except ValueError as exc:
+                errors.append(str(exc))
+        elif cfg.ARCHIVE_ENRICHMENT_PROVIDER != "openrouter":
+            errors.append("ARCHIVE_ENRICHMENT_PROVIDER must be openrouter or free when archive enrichment is enabled.")
+        elif not _has_value(cfg.OPENROUTER_API_KEY):
             errors.append("OPENROUTER_API_KEY must be set when archive enrichment is enabled.")
         if not _has_value(cfg.ARCHIVE_ENRICHMENT_MODEL):
             errors.append("ARCHIVE_ENRICHMENT_MODEL must be pinned when archive enrichment is enabled.")

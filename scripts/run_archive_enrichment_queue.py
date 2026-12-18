@@ -32,6 +32,7 @@ from app.archive.enrichment_queue import (
     resume_queue,
 )
 from app.archive.enrichment_service import enrich_video_candidates
+from app.archive.free_routing import FREE_MODEL, validate_free_config
 from app.archive.openrouter_enrichment import PROMPT_VERSION
 from app.db import SessionLocal, engine
 from app.settings import settings
@@ -249,6 +250,21 @@ def run_queue_cycle(
         metrics = dependencies.enrich_video(db, video_id)
     except Exception as exc:
         failure_metrics = getattr(exc, "archive_enrichment_failure_metrics", None)
+        if model == FREE_MODEL and isinstance(failure_metrics, dict):
+            if failure_metrics.get("deferred_seconds"):
+                return {
+                    "status": "deferred",
+                    "video_id": video_id,
+                    "metrics": failure_metrics,
+                    "reason": failure_metrics["deferred_reason"],
+                }
+            if failure_metrics.get("stop_free_queue"):
+                return {
+                    "status": "failed",
+                    "video_id": video_id,
+                    "metrics": failure_metrics,
+                    "reason": "provider_failure",
+                }
         if is_credit_exhaustion_error(exc):
             if dependencies.on_credit_exhausted is not None:
                 dependencies.on_credit_exhausted(db, video_id, model)
@@ -357,9 +373,13 @@ def _main(
         finally:
             db.close()
     allow_caption_only = getattr(config, "ARCHIVE_ENRICHMENT_ALLOW_CAPTION_ONLY", False)
+    if config.ARCHIVE_ENRICHMENT_ENABLED and getattr(config, "ARCHIVE_ENRICHMENT_PROVIDER", None) == "free":
+        validate_free_config(config)
+        if not (args.once or args.continuous):
+            parser.error("free inference requires --continuous or --once")
     deps = dependencies or QueueDependencies(
         select_video=lambda *args: select_next_video(*args, allow_caption_only=allow_caption_only),
-        enrich_video=enrich_video_candidates,
+        enrich_video=lambda db, video_id: enrich_video_candidates(db, video_id, config=config),
         on_credit_exhausted=mark_credit_exhausted_run,
         load_guardrail_snapshot=lambda db, model, window: load_queue_guardrail_snapshot(
             db, model, window, continuous=args.continuous
@@ -377,6 +397,7 @@ def _main(
         signal.signal(signal.SIGTERM, request_stop)
         signal.signal(signal.SIGINT, request_stop)
 
+    result: dict[str, Any] | None
     while not stopping:
         if not config.ARCHIVE_ENRICHMENT_ENABLED:
             result = {"status": "disabled"}
@@ -441,6 +462,7 @@ def _main(
             return 0
 
         delay_by_status = {
+            "deferred": min(result.get("metrics", {}).get("deferred_seconds", 300), 300),
             "input_parked": float(getattr(config, "ARCHIVE_ENRICHMENT_QUEUE_SUCCESS_DELAY_SECONDS", 5)),
             "completed": float(getattr(config, "ARCHIVE_ENRICHMENT_QUEUE_SUCCESS_DELAY_SECONDS", 5)),
             "failed": float(getattr(config, "ARCHIVE_ENRICHMENT_QUEUE_FAILURE_DELAY_SECONDS", 30)),

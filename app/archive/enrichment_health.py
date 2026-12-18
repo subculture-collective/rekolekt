@@ -37,6 +37,7 @@ def load_queue_guardrail_snapshot(
                 SELECT status, metrics, started_at, error, video_id, prompt_version
                 FROM archive_extraction_runs
                 WHERE model_name = :model
+                  AND NOT (model_name='free-v1' AND coalesce(metrics ? 'deferred_seconds', false))
                   AND started_at >= now() - interval '24 hours'
             ),
             recent_finished AS (

@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from ..archive.enrichment_health import load_queue_guardrail_snapshot
 from ..archive.enrichment_queue import queue_status
 from ..archive.entity_sql import ASSIGNMENT_LABEL_ROOT, LABEL_FAMILY
+from ..archive.free_health import load_free_inference_health
 from ..archive.labeling.normalization import normalized_alias
 from ..archive.public_labels import PUBLIC_ASSIGNMENT, PUBLIC_LABEL
 from ..archive.query_support import execute, query_mappings
@@ -205,6 +206,56 @@ def subject_page(
     }
 
 
+class FreeInferenceProvider(BaseModel):
+    route: str
+    provider: str
+    model: str
+    status: str
+    reason: str | None
+    available_at: datetime | None
+    unit: str
+    limit: int
+    used: int
+    recordings: int
+    completed: int
+    failed: int
+    avg_seconds: float | None
+
+
+class FreeInferenceFailure(BaseModel):
+    video_id: UUID
+    reason: str
+    route: str
+
+
+class EntitySuggestion(BaseModel):
+    label: str
+    kind: str
+
+
+class AliasSuggestion(BaseModel):
+    label: str
+    canonical: str
+
+
+class RecordingReview(BaseModel):
+    video_id: UUID
+    title: str
+    route: str
+    entities: list[EntitySuggestion]
+    aliases: list[AliasSuggestion]
+    flagged_chapters: list[int]
+
+
+class FreeInferenceHealth(BaseModel):
+    reviews: list[RecordingReview]
+    enabled: bool
+    active_route: str | None
+    providers: list[FreeInferenceProvider]
+    estimated_savings_usd: float | None
+    failures: list[FreeInferenceFailure]
+
+
 class Health(BaseModel):
     status: str
     reason: str | None
@@ -216,9 +267,10 @@ class Health(BaseModel):
     recordings: int
     chaptered: int
     review: int
+    free_inference: FreeInferenceHealth | None = None
 
 
-@router.get("/admin/archive/intelligence", response_model=Health)
+@router.get("/admin/archive/intelligence", response_model=Health, response_model_exclude_unset=True)
 def intelligence_health(db=Depends(get_db), user=Depends(require_role(ROLE_ADMIN))):
     model = settings.ARCHIVE_ENRICHMENT_MODEL
     state = queue_status(db, model)
@@ -242,10 +294,14 @@ def intelligence_health(db=Depends(get_db), user=Depends(require_role(ROLE_ADMIN
     """,
         {"model": model},
     )[0]
-    return {
+    report = {
         **totals,
         **state,
         "usage": usage.as_dict(),
         "daily_limit": settings.ARCHIVE_ENRICHMENT_QUEUE_MAX_COST_USD_PER_24H,
         "attempt_limit": settings.ARCHIVE_ENRICHMENT_QUEUE_MAX_ATTEMPTS_PER_24H,
     }
+    free_inference = load_free_inference_health(db, settings)
+    if free_inference is not None:
+        report["free_inference"] = free_inference
+    return report

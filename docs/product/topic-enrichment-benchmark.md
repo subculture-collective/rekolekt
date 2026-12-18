@@ -2,7 +2,38 @@
 
 The benchmark is an offline release gate. It does not write archive labels or chapters.
 
-Run it from the repository root:
+## Free-provider canary
+
+`scripts/run_free_enrichment_benchmark.py` evaluates one configured free route at a time.
+It stores the benchmark outputs locally. Without `--run` it writes a selection plan and makes no
+provider requests or quota reservations. `--run` opts into a bounded canary. It still
+does not create archive labels, chapters, jobs, or publication records.
+
+```bash
+python scripts/run_free_enrichment_benchmark.py transcript-input-v1.json free-glm --route glm-5.3
+python scripts/run_free_enrichment_benchmark.py transcript-input-v1.json free-glm --route glm-5.3 --run --resume --max-episodes 3
+```
+
+The selected route must be enabled in `ARCHIVE_FREE_ROUTES`. Pass `--golden-set` only
+when the packet contains exactly the same recordings as the editor-reviewed set. The
+result includes existing grounded citation checks, validation failures, latency, tokens,
+and any reported errors. Only `--run` reserves capacity in PostgreSQL. It uses the same
+provider limits as the queue. Keep the output directory private. With `--resume`, the
+benchmark reuses successful windows matching the exact transcript input, route,
+model and prompt version. Rerun after capacity resets to finish long recordings.
+
+For a paired comparison, point `--deepseek-dir` at the model directory from the
+OpenRouter bake-off for the same transcript packet. The report computes both sets
+of metrics on matching completed recordings and writes `blind-review.md`. Reviewers
+should check names and chapter evidence against the transcript. Only the
+editor-approved golden set establishes the quality gate.
+
+See [free inference operations](../deployment/free-inference.md) for configuration
+and recovery.
+
+## Offline release gate
+
+Run the evaluator from the repository root.
 
 ```bash
 ./.venv/bin/python scripts/evaluate_topic_enrichment.py golden-v1.json predictions.json
@@ -110,7 +141,7 @@ The blind worksheet is the quality decision. Automated grounding and shape metri
 
 ## Candidate generation with V4 Pro
 
-The production-facing enrichment path is deliberately review-only. It uses the pinned `deepseek/deepseek-v4-pro` model through OpenRouter, divides long episodes into balanced windows no longer than 90 minutes, and merges their chapter timelines and recurring labels. Categories are restricted to the existing archive allowlist, retain cited transcript evidence, and follow explicit definitions: named formats such as Chadvice and OKBuddy require that named segment, Gaming means video games rather than physical or table games, and broad categories must characterize a substantial portion of the episode. Unless supported by the video title, broad-category citations must span at least 20% of the episode timeline; filtered suggestions are counted in run metrics. This avoids the oversized tail chapters found in the whole-episode bake-off without allowing free-form category growth.
+The original paid evaluation uses the pinned `deepseek/deepseek-v4-pro` model through OpenRouter, divides long episodes into balanced windows no longer than 90 minutes, and merges their chapter timelines and recurring labels. Categories are restricted to the existing archive allowlist, retain cited transcript evidence, and follow explicit definitions: named formats such as Chadvice and OKBuddy require that named segment, Gaming means video games rather than physical or table games, and broad categories must characterize a substantial portion of the episode. Unless supported by the video title, broad-category citations must span at least 20% of the episode timeline; filtered suggestions are counted in run metrics. This avoids the oversized tail chapters found in the whole-episode bake-off without allowing free-form category growth.
 
 Configure the ignored `.env` file:
 
@@ -130,9 +161,8 @@ ARCHIVE_ENRICHMENT_QUEUE_CREDIT_COOLDOWN_SECONDS=3600
 Production Compose runs `archive-enrichment-queue` continuously. It prioritizes
 the newest completed transcript-ready video that lacks candidates from the
 current model and prompt, never replaces moderated chapters, and cools down a
-failed video before retrying it. An OpenRouter HTTP 402 or explicit insufficient
-credits response pauses account-level work for the configured credit cooldown;
-the service remains alive so adding credits resumes generation automatically.
+failed video before retrying it. In continuous mode, an OpenRouter credit failure persists a pause. Check
+the account and review the queue before explicitly resuming it.
 
 Run an explicit pilot from the repository root, repeating `--video-id` when needed:
 

@@ -224,6 +224,24 @@
         "title": "AccountUserResponse",
         "type": "object"
       },
+      "AliasSuggestion": {
+        "properties": {
+          "canonical": {
+            "title": "Canonical",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "canonical"
+        ],
+        "title": "AliasSuggestion",
+        "type": "object"
+      },
       "AliasUpdate": {
         "properties": {
           "alias": {
@@ -4464,6 +4482,24 @@
         "title": "EntityPage",
         "type": "object"
       },
+      "EntitySuggestion": {
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "kind"
+        ],
+        "title": "EntitySuggestion",
+        "type": "object"
+      },
       "EntityUpdate": {
         "properties": {
           "approve_publication": {
@@ -4693,6 +4729,186 @@
           "cleanup_config"
         ],
         "title": "FormattedTranscriptResponse",
+        "type": "object"
+      },
+      "FreeInferenceFailure": {
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "video_id": {
+            "format": "uuid",
+            "title": "Video Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_id",
+          "reason",
+          "route"
+        ],
+        "title": "FreeInferenceFailure",
+        "type": "object"
+      },
+      "FreeInferenceHealth": {
+        "properties": {
+          "active_route": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Route"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "estimated_savings_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Savings Usd"
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/FreeInferenceFailure"
+            },
+            "title": "Failures",
+            "type": "array"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/FreeInferenceProvider"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "reviews": {
+            "items": {
+              "$ref": "#/components/schemas/RecordingReview"
+            },
+            "title": "Reviews",
+            "type": "array"
+          }
+        },
+        "required": [
+          "reviews",
+          "enabled",
+          "active_route",
+          "providers",
+          "estimated_savings_usd",
+          "failures"
+        ],
+        "title": "FreeInferenceHealth",
+        "type": "object"
+      },
+      "FreeInferenceProvider": {
+        "properties": {
+          "available_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available At"
+          },
+          "avg_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Seconds"
+          },
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "recordings": {
+            "title": "Recordings",
+            "type": "integer"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          },
+          "used": {
+            "title": "Used",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "route",
+          "provider",
+          "model",
+          "status",
+          "reason",
+          "available_at",
+          "unit",
+          "limit",
+          "used",
+          "recordings",
+          "completed",
+          "failed",
+          "avg_seconds"
+        ],
+        "title": "FreeInferenceProvider",
         "type": "object"
       },
       "GroupedSearchResponse": {
@@ -5173,6 +5389,16 @@
           "daily_limit": {
             "title": "Daily Limit",
             "type": "number"
+          },
+          "free_inference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FreeInferenceHealth"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "jobs": {
             "additionalProperties": {
@@ -6967,6 +7193,54 @@
           "snippet"
         ],
         "title": "Recording",
+        "type": "object"
+      },
+      "RecordingReview": {
+        "properties": {
+          "aliases": {
+            "items": {
+              "$ref": "#/components/schemas/AliasSuggestion"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/EntitySuggestion"
+            },
+            "title": "Entities",
+            "type": "array"
+          },
+          "flagged_chapters": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Flagged Chapters",
+            "type": "array"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "video_id": {
+            "format": "uuid",
+            "title": "Video Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_id",
+          "title",
+          "route",
+          "entities",
+          "aliases",
+          "flagged_chapters"
+        ],
+        "title": "RecordingReview",
         "type": "object"
       },
       "RelatedEpisode": {

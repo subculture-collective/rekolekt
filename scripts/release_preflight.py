@@ -327,7 +327,14 @@ def validate_rendered_services(rendered: dict[str, Any], services: set[str], man
                     fail("Compose archive enrichment queue command contract is invalid")
                 if details.get("restart") != "unless-stopped":
                     fail("Compose archive enrichment queue restart contract is invalid")
-                if environment.get("ARCHIVE_ENRICHMENT_MODEL") != "deepseek/deepseek-v4-pro":
+                if environment.get("ARCHIVE_ENRICHMENT_PROVIDER") == "free":
+                    if (
+                        environment.get("ARCHIVE_ENRICHMENT_MODEL") != "free-v1"
+                        or environment.get("ARCHIVE_ENRICHMENT_AUTO_APPROVE") not in FALSE_ENV_VALUES
+                        or not str(environment.get("ARCHIVE_FREE_ROUTES") or "").strip()
+                    ):
+                        fail("Compose free enrichment requires review-only mode and approved routes")
+                elif environment.get("ARCHIVE_ENRICHMENT_MODEL") != "deepseek/deepseek-v4-pro":
                     fail("Compose archive enrichment queue model contract is invalid")
                 if str(environment.get("ARCHIVE_ENRICHMENT_MAX_WINDOW_MINUTES")) != "90":
                     fail("Compose archive enrichment queue window contract is invalid")
