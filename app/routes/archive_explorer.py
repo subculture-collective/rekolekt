@@ -14,6 +14,7 @@ from ..archive.free_health import load_free_inference_health
 from ..archive.labeling.normalization import normalized_alias
 from ..archive.public_labels import PUBLIC_ASSIGNMENT, PUBLIC_LABEL
 from ..archive.query_support import execute, query_mappings
+from ..archive.subject_connections import related_subjects
 from ..archive.transcript_selection import CAPTION_SEGMENT_SQL
 from ..db import get_db
 from ..exceptions import NotFoundError
@@ -130,45 +131,31 @@ _EVIDENCE = f"""
     )
 """
 
-# A shared ten-minute stretch is stronger evidence of a connection than two
-# unrelated mentions eight hours apart. Count each broadcast only once.
-_RELATED = f"""
-    , windows AS (
-        SELECT DISTINCT video_id, duration_seconds, start_ms / 600000 AS bucket
-        FROM hits WHERE start_ms IS NOT NULL
-    ), neighbors AS (
-        SELECT DISTINCT a.label_id, a.video_id FROM windows w
-        JOIN archive_label_assignments a ON a.video_id=w.video_id
-          AND a.start_ms>=w.bucket*600000 AND a.start_ms<(w.bucket+1)*600000
-        WHERE a.start_ms<w.duration_seconds*1000 AND a.end_ms>a.start_ms AND {PUBLIC_ASSIGNMENT}
-    ), roots AS (
-        SELECT DISTINCT a.label_id, ({ASSIGNMENT_LABEL_ROOT}) AS root FROM (SELECT DISTINCT label_id FROM neighbors) a
-    ), related AS (
-    SELECT l.slug,l.label,l.kind,count(DISTINCT n.video_id) AS recordings
-    FROM neighbors n JOIN roots r USING(label_id) JOIN archive_labels l ON l.id=r.root
-    WHERE l.id<>:id AND {PUBLIC_LABEL} GROUP BY l.id ORDER BY recordings DESC,l.slug LIMIT 6
-    )
-"""
-
-
-_PAGE = _EVIDENCE + _RELATED + """
+_PAGE = (
+    _EVIDENCE
+    + """
     , months AS (
         SELECT to_char(v.broadcast_date,'YYYY-MM') AS month, count(*) AS recordings, count(p.video_id) AS matched
         FROM eligible v LEFT JOIN picks p ON p.video_id=v.id
         WHERE v.broadcast_date < date_trunc('month', now() AT TIME ZONE 'UTC')::date GROUP BY 1
     ), results AS (
-        SELECT p.video_id,p.title,p.role,p.broadcast_date,p.start_ms,p.snippet,
+        SELECT video_id,title,role,broadcast_date,start_ms,snippet
+        FROM picks WHERE :month='all' OR to_char(broadcast_date,'YYYY-MM')=:month
+    ), page_rows AS MATERIALIZED (
+        SELECT * FROM results ORDER BY broadcast_date DESC NULLS LAST,video_id LIMIT :limit OFFSET :offset
+    ), items AS (
+        SELECT p.*,
           (SELECT title FROM archive_video_chapters c WHERE c.video_id=p.video_id AND c.status='published'
             AND c.start_ms<=p.start_ms AND c.end_ms>p.start_ms ORDER BY c.start_ms DESC,c.id LIMIT 1) AS chapter
-        FROM picks p WHERE :month='all' OR to_char(p.broadcast_date,'YYYY-MM')=:month
+        FROM page_rows p
     )
     SELECT (SELECT count(*) FROM results) AS total,
-        CASE WHEN :include_related THEN (SELECT json_agg(r ORDER BY r.recordings DESC, r.slug) FROM related r) END AS related,
         (SELECT json_object_agg(role,n) FROM (SELECT role,count(DISTINCT video_id) n FROM hits GROUP BY role) r) AS roles,
         (SELECT json_agg(m ORDER BY m.month) FROM months m) AS months,
         (SELECT json_agg(r ORDER BY r.broadcast_date DESC NULLS LAST,r.video_id)
-         FROM (SELECT * FROM results ORDER BY broadcast_date DESC NULLS LAST,video_id LIMIT :limit OFFSET :offset) r) AS items
+         FROM items r) AS items
 """
+)
 
 
 @router.get("/archive/entities/{key}", response_model=SubjectPage)
@@ -179,12 +166,12 @@ def subject_page(
     limit: int = Query(8, ge=1, le=50),
     offset: int = Query(0, ge=0, le=1000000),
     db=Depends(get_db),
+    include_related: bool = True,
 ):
     # Avoid the same per-request JIT overhead as the directory query.
     execute(db, "SET LOCAL jit = off")
     subject = _resolve(db, key)
     params = {**subject, "role": role or "all", "month": month or "all", "limit": limit, "offset": offset}
-    params["include_related"] = offset == 0 and not month and not role
     page = query_mappings(db, _PAGE, params)[0]
     links = query_mappings(
         db,
@@ -198,12 +185,20 @@ def subject_page(
         **subject,
         "parent": next((r for r in links if r["id"] == subject["parent_id"]), None),
         "children": [r for r in links if r["id"] != subject["parent_id"]],
-        "related": page["related"] or [],
+        "related": related_subjects(db, subject["id"])
+        if include_related and offset == 0 and not month and not role
+        else [],
         "total": page["total"],
         "months": page["months"] or [],
         "roles": page["roles"] or {},
         "items": page["items"] or [],
     }
+
+
+@router.get("/archive/entities/{key}/related", response_model=list[Connection])
+def subject_connections(key: str, db=Depends(get_db)):
+    execute(db, "SET LOCAL jit = off")
+    return related_subjects(db, _resolve(db, key)["id"])
 
 
 class FreeInferenceProvider(BaseModel):

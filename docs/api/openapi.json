@@ -14401,6 +14401,16 @@
               "title": "Offset",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "include_related",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Include Related",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -14426,6 +14436,52 @@
           }
         },
         "summary": "Subject Page",
+        "tags": [
+          "Archive"
+        ]
+      }
+    },
+    "/archive/entities/{key}/related": {
+      "get": {
+        "operationId": "subject_connections_archive_entities__key__related_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Connection"
+                  },
+                  "title": "Response Subject Connections Archive Entities  Key  Related Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Subject Connections",
         "tags": [
           "Archive"
         ]
