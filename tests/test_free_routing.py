@@ -66,7 +66,7 @@ def setup(db_session, monkeypatch):
     return config, episode
 
 
-def _success(episode, *, route, config, reserve):
+def _success(episode, *, route, config, reserve, **kwargs):
     reserve(route, 1 if route == "glm-5.3" else 5000)
     return OpenRouterEpisodeResult(
         video_id=episode.video_id,
@@ -114,7 +114,7 @@ def test_transient_failure_routes_only_before_first_success_and_charges_shared_q
     config, episode = setup
     calls = []
 
-    def attempt(episode, *, route, config, reserve):
+    def attempt(episode, *, route, config, reserve, **kwargs):
         calls.append(route)
         if route == "glm-5.3":
             reserve(route, 1)
@@ -255,12 +255,14 @@ def test_free_windows_are_at_most_thirty_minutes(setup, monkeypatch):
     assert result.window_count == 4
 
 
-def _simulate(monkeypatch, outputs):
+def _simulate(monkeypatch, outputs, bodies=None):
     """Run through real reservation and response validation, without a network call."""
     calls = []
 
     def respond(request, *, timeout):
         body = json.loads(request.data)
+        if bodies is not None:
+            bodies.append(body)
         window = json.loads(body["messages"][-1]["content"])
         start = window["transcript_blocks"][0]["block_index"]
         calls.append((start, window["duration_ms"]))
@@ -289,13 +291,29 @@ def _simulate(monkeypatch, outputs):
                 ],
             )
         )
+        fields = body["response_format"]["json_schema"]["schema"]["required"]
+        content = json.dumps({k: v for k, v in json.loads(content).items() if k in fields})
         if outcome == "exhausted":
             content = ""
         if outcome == "malformed":
             content = "{"
         return {
-            "choices": [{"message": {"content": content}}],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 8000 if outcome == "exhausted" else 10, "cost": 0},
+            "choices": [
+                {
+                    "message": {
+                        "content": content,
+                        "reasoning_content": "secret scratch",
+                        "refusal": "declined" if outcome == "refused_content" else None,
+                    },
+                    "finish_reason": "length" if outcome == "exhausted" else "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 8000 if outcome == "exhausted" else 10,
+                "cost": 0.01 if outcome == "charge" else 0,
+                "completion_tokens_details": {"reasoning_tokens": 7900 if outcome == "exhausted" else 2},
+            },
         }
 
     monkeypatch.setattr("app.archive.free_providers._read_json", respond)
@@ -305,12 +323,14 @@ def _simulate(monkeypatch, outputs):
 def test_only_exhausted_window_is_split_and_accounted_for(setup, db_session, monkeypatch):
     config, episode = setup
     config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
-    calls = _simulate(monkeypatch, iter(["valid", "exhausted"]))
+    calls = _simulate(monkeypatch, iter(["valid", "valid", "exhausted"]))
     result = _generate_configured_episode(episode, config)
-    assert calls == [(0, 1500000), (2, 1500000), (2, 750000), (3, 750000), (4, 1500000), (6, 1500000)]
+    assert calls == [(0, 1500000)] * 2 + [(2, 1500000)] + [
+        c for c in [(2, 750000), (3, 750000), (4, 1500000), (6, 1500000)] for _ in range(2)
+    ]
     assert result.window_count == 4
     assert result.split_window_count == 1
-    assert result.completion_tokens == 8050
+    assert result.completion_tokens == 8100
     assert result.cost_usd == 0
     assert db_session.scalar(text("select count(*) from archive_free_requests where reason='output_exhausted'")) == 1
 
@@ -450,12 +470,12 @@ def test_four_hour_cloudflare_draft_with_mid_recording_split(setup, db_session, 
         ],
     )
     plan = _quota_estimate("glm-4.7-flash", [long_episode])
-    assert plan["requests"] == 8 and plan["max_requests_with_splits"] == 24
-    calls = _simulate(monkeypatch, iter(["valid"] * 3 + ["exhausted"]))
+    assert plan["requests"] == 16 and plan["max_requests_with_splits"] == 48
+    calls = _simulate(monkeypatch, iter(["valid"] * 6 + ["exhausted"]))
     outcome = _cycle(db, config)
     assert outcome["status"] == "completed"
-    assert len(calls) == 10
-    assert calls[3:7] == [(90, 1800000), (90, 900000), (105, 900000), (120, 1800000)]
+    assert len(calls) == 19
+    assert calls[6:7] + calls[7:12:2] == [(90, 1800000), (90, 900000), (105, 900000), (120, 1800000)]
     metrics = outcome["metrics"]
     assert metrics["cost_usd"] == 0 and metrics["split_window_count"] == 1
     assert (
@@ -481,3 +501,157 @@ def test_single_block_at_output_limit_is_not_resent(setup, db_session, monkeypat
     assert _cycle(db_session, config)["status"] == "failed"
     assert len(calls) == 1
     assert db_session.scalar(text("SELECT reason FROM archive_enrichment_jobs")) == "free_output_rejected"
+
+
+def test_flash_separate_stages_and_safe_usage(setup, db_session, monkeypatch):
+    config, episode = setup
+    config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
+    bodies = []
+    calls = _simulate(monkeypatch, iter([]), bodies)
+    result = _cycle(db_session, config)
+    assert result["status"] == "completed"
+    assert len(calls) == 8
+    assert result["metrics"]["completion_tokens"] == 80
+    assert result["metrics"]["chapters"] and result["metrics"]["assignments"]
+    for i, body in enumerate(bodies):
+        fields = {"chapters"} if i % 2 == 0 else {"subjects", "keywords", "categories"}
+        schema = body["response_format"]["json_schema"]["schema"]
+        assert set(schema["required"]) == set(schema["properties"]) == fields
+        prompt = json.loads(body["messages"][-1]["content"])
+        assert ("category_taxonomy" in prompt) == bool(i % 2)
+        assert ("chapter_guidance" in prompt) == (not i % 2)
+    diagnostics = db_session.scalars(text("SELECT diagnostics FROM archive_free_requests ORDER BY id")).all()
+    assert [d["stage"] for d in diagnostics] == ["chapters", "labels"] * 4
+    assert all(d["reasoning_tokens"] == 2 and d["finish_reason"] == "stop" for d in diagnostics)
+    assert "secret scratch" not in str(diagnostics)
+
+
+def test_flash_retry_retains_validated_work_and_drops_terminal_marker(setup, db_session, monkeypatch):
+    config, episode = setup
+    config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
+    calls = _simulate(monkeypatch, iter(["exhausted"] + ["valid"] * 8 + ["exhausted", "exhausted"]))
+    assert _cycle(db_session, config)["status"] == "failed"
+    assert len(calls) == 11
+    assert db_session.scalar(text("SELECT count(*) FROM archive_video_chapters")) == 0
+    assert db_session.scalar(text("SELECT count(result) FROM archive_free_requests")) >= 4
+    assert (
+        db_session.scalar(
+            text(
+                "SELECT diagnostics->>'reasoning_tokens' FROM archive_free_requests WHERE status='failed' ORDER BY id DESC LIMIT 1"
+            )
+        )
+        == "7900"
+    )
+    assert db_session.scalar(text("SELECT reason FROM archive_enrichment_jobs")) == "free_output_rejected"
+    result = enrich_video_candidates(db_session, episode.video_id, config=config)
+    assert calls[11:] == [(6, 750000)] * 2 + [(7, 750000)] * 2
+    assert result["split_window_count"] == 2 and result["completion_tokens"] == 40
+
+
+def test_flash_retry_only_failed_labels(setup, db_session, monkeypatch):
+    config, episode = setup
+    config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
+    bodies = []
+    calls = _simulate(monkeypatch, iter(["valid", "malformed"]), bodies)
+    assert _cycle(db_session, config)["status"] == "failed"
+    assert len(calls) == 2
+    result = enrich_video_candidates(db_session, episode.video_id, config=config)
+    assert result["completion_tokens"] == 70 and len(calls) == 9
+    assert "chapters" not in bodies[2]["response_format"]["json_schema"]["schema"]["properties"]
+
+
+def test_flash_wait_between_stages_reuses_the_chapters(setup, db_session, monkeypatch):
+    from app.archive.free_providers import FLASH, _request_body, _reservation_units
+    from app.archive.openrouter_enrichment import _balanced_episode_windows
+
+    config, episode = setup
+    config.ARCHIVE_FREE_ROUTES = FLASH
+    part = _balanced_episode_windows(episode, 1800000)[0][1]
+    config.ARCHIVE_FREE_CLOUDFLARE_NEURONS = max(
+        _reservation_units(FLASH, _request_body(part, FLASH, stage)) for stage in ("chapters", "labels")
+    )
+    bodies = []
+    calls = _simulate(monkeypatch, iter([]), bodies)
+    with pytest.raises(RuntimeError) as deferred:
+        _generate_configured_episode(episode, config)
+    assert deferred.value.__cause__.reason == "daily_limit"
+    assert deferred.value.completion_tokens == 10 and len(calls) == 1
+    db_session.execute(text("UPDATE archive_free_requests SET started_at=now()-interval '1 day'"))
+    config.ARCHIVE_FREE_CLOUDFLARE_NEURONS = 10000
+    result = _generate_configured_episode(episode, config)
+    assert result.completion_tokens == 70 and len(calls) == 8
+    assert "chapters" not in bodies[1]["response_format"]["json_schema"]["schema"]["properties"]
+
+
+@pytest.mark.parametrize("issue", ["unknown_usage", "auth", "refusal", "charge", "refused_content"])
+def test_flash_safety_stop_on_label_pass_clears_drafts(setup, db_session, monkeypatch, issue):
+    config, _ = setup
+    config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash,glm-5.3"
+    calls = _simulate(monkeypatch, iter(["valid", issue]))
+    assert _cycle(db_session, config)["status"] == "failed" and len(calls) == 2
+    assert queue_status(db_session, "free-v1")["reason"] == "provider_failure"
+    assert db_session.scalar(text("SELECT count(fingerprint) FROM archive_free_requests")) == 0
+
+
+def test_flash_parked_drafts_expire_without_resetting_ledger(setup, db_session, monkeypatch):
+    config, _ = setup
+    config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
+    _simulate(monkeypatch, iter(["valid", "malformed"]))
+    assert _cycle(db_session, config)["status"] == "failed"
+    assert db_session.scalar(text("SELECT count(result) FROM archive_free_requests")) == 1
+    before = db_session.scalar(text("SELECT sum(units) FROM archive_free_requests"))
+    db_session.execute(text("UPDATE archive_free_requests SET started_at=now()-interval '8 days'"))
+    discover_jobs(db_session, "free-v1")
+    assert db_session.execute(
+        text("SELECT count(result),count(fingerprint),sum(units) FROM archive_free_requests")
+    ).one() == (0, 0, before)
+    assert db_session.scalar(text("SELECT status FROM archive_enrichment_jobs")) == "parked"
+
+
+def test_changed_transcript_or_prompt_cannot_reuse_parked_chapters(setup, db_session, monkeypatch):
+    config, episode = setup
+    config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
+    calls = _simulate(monkeypatch, iter(["valid", "malformed"]))
+    assert _cycle(db_session, config)["status"] == "failed"
+    db_session.execute(
+        text("UPDATE transcript_blocks SET text='A changed union vote.' WHERE video_id=:id AND block_index=0"),
+        {"id": episode.video_id},
+    )
+    result = enrich_video_candidates(db_session, episode.video_id, config=config)
+    assert len(calls) == 10 and result["completion_tokens"] == 80
+    assert db_session.scalar(text("select count(fingerprint) from archive_free_requests")) == 0
+
+
+def test_flash_isolated_half_uses_two_measured_requests_and_no_archive_drafts(setup, db_session, monkeypatch):
+    from scripts.run_free_enrichment_benchmark import _quota_estimate
+
+    config, episode = setup
+    config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
+    duration = 853294
+    sample = EpisodeInput(
+        video_id=episode.video_id,
+        duration_ms=duration,
+        blocks=[
+            dict(
+                block_index=i + 251,
+                start_ms=i * duration // 66,
+                end_ms=(i + 1) * duration // 66,
+                text="A union vote. " + "Members discuss the vote. " * 6,
+            )
+            for i in range(66)
+        ],
+    )
+    plan = _quota_estimate("glm-4.7-flash", [sample], allow_splits=False)
+    router = routing.FreeRouter(config, ["glm-4.7-flash"], benchmark=True)
+    calls = _simulate(monkeypatch, iter([]))
+    result = router.generate(sample)
+    assert calls == [(251, duration)] * 2
+    assert result.candidate.chapters[0].evidence_block_indexes == [251]
+    assert result.candidate.subjects == ["Union vote"]
+    assert sum(d["completion_tokens"] for d in router.diagnostics) == result.completion_tokens
+    assert plan["requests"] == 2 and plan["units"] <= config.ARCHIVE_FREE_CLOUDFLARE_NEURONS
+    assert db_session.execute(
+        text("SELECT count(*),count(result),count(video_id) FROM archive_free_requests WHERE benchmark")
+    ).one() == (2, 0, 0)
+    assert db_session.scalar(text("SELECT count(*) FROM archive_video_chapters")) == 0
+    assert db_session.scalar(text("SELECT count(*) FROM archive_label_assignments")) == 0

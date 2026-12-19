@@ -22,6 +22,22 @@ provider limits as the queue. Keep the output directory private. With `--resume`
 benchmark reuses successful windows matching the exact transcript input, route,
 model and prompt version. Rerun after capacity resets to finish long recordings.
 
+To inspect the first retry half of the fourth balanced window from the original
+eight-hour recording, set `VIDEO_ID` to its ID and use the same private input packet.
+
+```bash
+python scripts/run_free_enrichment_benchmark.py transcript-input-v1.json flash-plan \
+  --route glm-4.7-flash --video-id "$VIDEO_ID" \
+  --window 4 --half first
+```
+
+Window numbers start at one. Check the reported interval against the source
+recording. For this packet it starts at 5,119,765 ms and ends at 5,973,059 ms.
+An isolated run requires a fresh output directory. To send the two requests,
+choose a different directory and add `--run`. The benchmark will never split
+the selected interval again. Inspect `request_diagnostics` for each stage and
+keep partial results separate from whole-recording comparisons.
+
 For a paired comparison, point `--deepseek-dir` at the model directory from the
 OpenRouter bake-off for the same transcript packet. The report computes both sets
 of metrics on matching completed recordings and writes `blind-review.md`. Reviewers

@@ -168,3 +168,48 @@ def test_resume_does_not_reissue_validated_windows_and_pairs_saved_deepseek(tmp_
     source.write_text(json.dumps(packet))
     assert main([*cmd, "--resume"]) == 0
     assert len(calls) == 2
+
+
+def test_plan_can_isolate_the_failed_half_without_recursive_retries(tmp_path, monkeypatch):
+    packet = _packet()
+    recording = packet["episodes"][0]
+    recording["duration_ms"] = 29012000
+    recording["blocks"] = [
+        dict(block_index=i, start_ms=i * 10000, end_ms=min(29012000, (i + 1) * 10000), text="Union vote.")
+        for i in range(2902)
+    ]
+    source = tmp_path / "input.json"
+    source.write_text(json.dumps(packet))
+    out = tmp_path / "test"
+    args = [str(source), str(out), "--video-id", "one", "--route", "glm-4.7-flash", "--window", "4", "--half", "first"]
+    assert main(args) == 0
+    plan = json.loads((out / "benchmark-plan.json").read_text())
+    assert plan["interval"] == {"start_ms": 5119765, "end_ms": 5973059}
+    assert plan["estimated_quota"]["requests"] == plan["estimated_quota"]["max_requests_with_splits"] == 2
+
+    from app.archive.openrouter_enrichment import OpenRouterResponseValidationError
+
+    calls = []
+
+    class Router:
+        diagnostics = [{"stage": "chapters", "finish_reason": "length", "reasoning_tokens": None}]
+
+        def generate(self, part):
+            calls.append(part.duration_ms)
+            raise OpenRouterResponseValidationError(
+                "empty",
+                provider="test",
+                prompt_tokens=10,
+                completion_tokens=8000,
+                cost_usd=0,
+                elapsed_seconds=1,
+                failure_details={"free_output": "output_exhausted"},
+            )
+
+    monkeypatch.setattr("scripts.run_free_enrichment_benchmark._build_router", lambda route: Router())
+    args[1] = str(tmp_path / "run")
+    assert main([*args, "--run"]) == 1
+    assert calls == [853294]
+    report = json.loads((tmp_path / "run" / "benchmark-report.json").read_text())
+    assert report["request_diagnostics"]["one"] == Router.diagnostics
+    assert report["completed_video_ids"] == []

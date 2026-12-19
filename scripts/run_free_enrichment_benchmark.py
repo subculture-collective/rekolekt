@@ -17,13 +17,14 @@ if str(REPO_ROOT) not in sys.path:
 from app.archive.enrichment_preflight import FREE_WINDOW_MS
 from app.archive.enrichment_runner import EnrichmentInput, EpisodeInput
 from app.archive.enrichment_service import validate_generated_candidates
-from app.archive.free_providers import ROUTES, _request_body, _reservation_units
-from app.archive.free_routing import FreeRouter
+from app.archive.free_providers import ROUTES, _request_body, _reservation_units, request_stages
+from app.archive.free_routing import FreeRouter, window_key
 from app.archive.labeling.benchmark import GoldenSet, PredictionSet, evaluate_benchmark
 from app.archive.openrouter_enrichment import (
     PROMPT_VERSION,
     OpenRouterEpisodeResult,
     OpenRouterResponseValidationError,
+    _balanced_episode_windows,
     generate_hierarchical_openrouter_enrichment,
     retry_halves,
 )
@@ -50,19 +51,19 @@ def _artifact_path(output: Path, episode: EpisodeInput) -> Path:
     return output / "results" / f"{hashlib.sha256(episode.video_id.encode()).hexdigest()}.json"
 
 
-def _quota_estimate(route: str, episodes: list[EpisodeInput]) -> dict[str, int | str]:
-    from app.archive.openrouter_enrichment import _balanced_episode_windows
-
+def _quota_estimate(route: str, episodes: list[EpisodeInput], *, allow_splits: bool = True) -> dict[str, int | str]:
     units = 0
     requests = 0
     extra_requests = extra_units = 0
     for episode in episodes:
         for _offset, window in _balanced_episode_windows(episode, FREE_WINDOW_MS):
-            units += _reservation_units(route, _request_body(window, route))
-            requests += 1
-            for _, half in retry_halves(window):
-                extra_units += _reservation_units(route, _request_body(half, route))
-                extra_requests += 1
+            halves = retry_halves(window) if allow_splits else []
+            for stage in request_stages(route):
+                units += _reservation_units(route, _request_body(window, route, stage))
+                requests += 1
+                for _, half in halves:
+                    extra_units += _reservation_units(route, _request_body(half, route, stage))
+                    extra_requests += 1
     return {
         "provider": "openrouter" if route == "glm-5.3" else "cloudflare",
         "model": ROUTES[route],
@@ -98,11 +99,14 @@ def _error(exc: Exception) -> dict[str, str | bool]:
             current.cost_usd > 0 or current.failure_details.get("billing_guard")
         ):
             return {"error_type": type(current).__name__, "reason": "billing_guard", "halt": True}
+        if isinstance(current, OpenRouterResponseValidationError) and current.failure_details.get("provider_rejected"):
+            return {"error_type": type(current).__name__, "reason": "provider_rejected", "halt": True}
         current = current.__cause__
     return {"error_type": type(exc).__name__, "reason": "generation_failed", "halt": False}
 
 
-def _execute(route: str, episodes: list[EpisodeInput], output: Path, resume: bool):
+def _execute(route: str, episodes: list[EpisodeInput], output: Path, resume: bool, *, allow_splits: bool = True):
+    diagnostics: dict[str, list[dict[str, Any]]] = {}
     results: list[OpenRouterEpisodeResult] = []
     errors: list[dict[str, Any]] = []
     for episode in episodes:
@@ -110,12 +114,13 @@ def _execute(route: str, episodes: list[EpisodeInput], output: Path, resume: boo
         fingerprint = _fingerprint(episode)
         try:
             router = _build_router(route)
+            diagnostics[episode.video_id] = getattr(router, "diagnostics", [])
             cache = output / "windows" / route
 
             def generate(
                 window: EpisodeInput, router: FreeRouter = router, cache: Path = cache
             ) -> OpenRouterEpisodeResult:
-                key = cache / f"{_fingerprint(window)}.json"
+                key = cache / f"{window_key(window, route)}.json"
                 if resume and key.exists():
                     prior = OpenRouterEpisodeResult.model_validate_json(key.read_bytes())
                     if (
@@ -134,6 +139,7 @@ def _execute(route: str, episodes: list[EpisodeInput], output: Path, resume: boo
                 episode,
                 generate_window=generate,
                 max_window_ms=FREE_WINDOW_MS,
+                allow_splits=allow_splits,
             )
             validate_generated_candidates(
                 episode, result, settings.model_copy(update={"ARCHIVE_ENRICHMENT_PROVIDER": "free"})
@@ -156,7 +162,7 @@ def _execute(route: str, episodes: list[EpisodeInput], output: Path, resume: boo
             },
         )
         results.append(result)
-    return results, errors
+    return results, errors, diagnostics
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -167,6 +173,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--golden-set", type=Path)
     parser.add_argument("--deepseek-dir", type=Path, help="Directory of previously saved DeepSeek bake-off results")
     parser.add_argument("--video-id", action="append", default=[])
+    parser.add_argument("--window", type=int, help="Test one numbered window (starting at 1) without splitting again")
+    parser.add_argument("--half", choices=("first", "second"), help="Select one retry half of --window")
     parser.add_argument("--max-episodes", type=int, default=3)
     parser.add_argument("--run", action="store_true", help="Allow free-provider requests and quota reservations")
     parser.add_argument("--resume", action="store_true")
@@ -179,6 +187,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     episodes = _episodes(packet, args.video_id, args.max_episodes)
     if not episodes:
         parser.error("the selected input contains no episodes")
+    interval = None
+    if args.half and args.window is None:
+        parser.error("--half requires --window")
+    if args.window is not None:
+        if len(args.video_id) != 1 or args.golden_set or args.deepseek_dir:
+            parser.error("--window requires one --video-id and cannot compare against complete recordings")
+        windows = _balanced_episode_windows(episodes[0], FREE_WINDOW_MS)
+        if not 1 <= args.window <= len(windows):
+            parser.error("window outside recording")
+        offset, part = windows[args.window - 1]
+        if args.half:
+            halves = retry_halves(part)
+            if not halves:
+                parser.error("window does not have two smaller retry halves")
+            start, part = halves[0 if args.half == "first" else 1]
+            offset += start
+        episodes = [part]
+        interval = {"start_ms": offset, "end_ms": offset + part.duration_ms}
+        if args.output_dir.exists():
+            parser.error("use a fresh output directory for an isolated window")
     args.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     baseline = {}
     if args.deepseek_dir:
@@ -204,16 +232,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             "provider_requests": args.run,
             "quota_reservations": args.run,
         },
-        "estimated_quota": _quota_estimate(args.route, episodes),
+        "interval": interval,
+        "estimated_quota": _quota_estimate(args.route, episodes, allow_splits=interval is None),
     }
     if not args.run:
         _write(args.output_dir / "benchmark-plan.json", manifest)
         print(json.dumps(manifest, sort_keys=True))
         return 0
-    results, errors = _execute(args.route, episodes, args.output_dir, args.resume)
+    results, errors, diagnostics = _execute(
+        args.route, episodes, args.output_dir, args.resume, allow_splits=interval is None
+    )
     report: dict[str, Any] = {
         **manifest,
         "errors": errors,
+        "request_diagnostics": diagnostics,
         "completed_video_ids": [r.video_id for r in results],
         "model_metrics": _model_metrics(results, {e.video_id: e for e in episodes}),
     }
