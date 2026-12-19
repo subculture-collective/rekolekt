@@ -1499,7 +1499,7 @@ def _fallback_evidence_for_videos(db, videos: list[VideoInfo], limit: int = 200)
                 s.text AS snippet,
                 0 AS transcript_source_priority
             FROM videos v
-            JOIN segments s ON s.video_id = v.id
+            JOIN segments s ON s.video_id = v.id AND s.end_ms > COALESCE(v.content_start_ms, 0)
             WHERE v.id IN ({placeholders})
 
             UNION ALL
@@ -1529,7 +1529,7 @@ def _fallback_evidence_for_videos(db, videos: list[VideoInfo], limit: int = 200)
                 1 AS transcript_source_priority
             FROM videos v
             JOIN youtube_transcripts yt ON yt.video_id = v.id
-            JOIN youtube_segments ys ON ys.youtube_transcript_id = yt.id
+            JOIN youtube_segments ys ON ys.youtube_transcript_id = yt.id AND ys.end_ms > COALESCE(v.content_start_ms, 0)
             WHERE v.id IN ({placeholders})
         ) transcript_segments
         ORDER BY COALESCE(broadcast_date::timestamp AT TIME ZONE 'UTC', created_at) DESC NULLS LAST, transcript_source_priority ASC, start_ms ASC
@@ -2025,7 +2025,7 @@ def refresh_topic_mentions(db, topic_slug: str | None = None, segment_limit: int
                 v.created_at,
                 0 AS transcript_source_priority
             FROM segments s
-            JOIN videos v ON v.id = s.video_id
+            JOIN videos v ON v.id = s.video_id AND s.end_ms > COALESCE(v.content_start_ms, 0)
             WHERE ({ARCHIVE_VIDEO_FILTER_SQL})
 
             UNION ALL
@@ -2041,7 +2041,7 @@ def refresh_topic_mentions(db, topic_slug: str | None = None, segment_limit: int
                 1 AS transcript_source_priority
             FROM youtube_segments ys
             JOIN youtube_transcripts yt ON yt.id = ys.youtube_transcript_id
-            JOIN videos v ON v.id = yt.video_id
+            JOIN videos v ON v.id = yt.video_id AND ys.end_ms > COALESCE(v.content_start_ms, 0)
             WHERE ({ARCHIVE_VIDEO_FILTER_SQL})
         ) transcript_segments
         WHERE {alias_filter_sql}

@@ -23,7 +23,7 @@ def topic_db(db_session, monkeypatch):
         "archive_label_feedback": "label_id uuid, action text, user_id uuid, new_value jsonb",
         "archive_label_assignments": """id uuid, label_id uuid, video_id uuid, start_ms int, end_ms int,
             status text, publish_tier text, confidence_score numeric, evidence_count int, evidence jsonb, source text, unit_type text, chapter_id uuid""",
-        "videos": """id uuid, youtube_id text, title text, duration_seconds int, state text,
+        "videos": """id uuid, youtube_id text, title text, duration_seconds int, content_start_ms int, state text,
             caption_ingest_state text, diarization_state text, uploaded_at timestamptz, broadcast_date date,
             broadcast_date_source text, broadcast_kind text, created_at timestamptz, updated_at timestamptz,
             channel_name text, language text, category text""",

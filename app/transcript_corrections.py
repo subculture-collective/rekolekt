@@ -89,11 +89,16 @@ def _set_segment_text(db, video_id, source: str, start_ms: int, end_ms: int, val
     )
 
 
-def refresh_derived_text(db, video_id, source: str) -> None:
-    """Rewrite stored full text (and native formatted blocks) from current segments."""
+def refresh_derived_text(db, video_id, source: str, *, force: bool = False) -> None:
+    """Rewrite stored full text (and native formatted blocks) from current segments.
+
+    Without ``force`` this is skipped for videos that never had a correction.
+    """
     params = {"v": str(video_id), "src": source}
     has_corrections = (
-        "EXISTS (SELECT 1 FROM segment_corrections c WHERE c.video_id=:v AND c.source=:src"
+        "TRUE"
+        if force
+        else "EXISTS (SELECT 1 FROM segment_corrections c WHERE c.video_id=:v AND c.source=:src"
         " AND c.accepted_at IS NOT NULL)"
     )
     if source == "youtube":

@@ -4112,6 +4112,208 @@
         "title": "CsrfTokenResponse",
         "type": "object"
       },
+      "DictionaryApplied": {
+        "properties": {
+          "changed": {
+            "title": "Changed",
+            "type": "integer"
+          },
+          "remaining": {
+            "title": "Remaining",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "changed",
+          "remaining"
+        ],
+        "title": "DictionaryApplied",
+        "type": "object"
+      },
+      "DictionaryEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "default": true,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "case_sensitive": {
+            "default": false,
+            "title": "Case Sensitive",
+            "type": "boolean"
+          },
+          "heard": {
+            "description": "Wrong versions found in transcripts",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Heard",
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "term": {
+            "description": "The correct spelling",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Term",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "term",
+          "id",
+          "updated_at"
+        ],
+        "title": "DictionaryEntry",
+        "type": "object"
+      },
+      "DictionaryInput": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "default": true,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "case_sensitive": {
+            "default": false,
+            "title": "Case Sensitive",
+            "type": "boolean"
+          },
+          "heard": {
+            "description": "Wrong versions found in transcripts",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Heard",
+            "type": "array"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "term": {
+            "description": "The correct spelling",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Term",
+            "type": "string"
+          }
+        },
+        "required": [
+          "term"
+        ],
+        "title": "DictionaryInput",
+        "type": "object"
+      },
+      "DictionaryList": {
+        "properties": {
+          "corrected_segments": {
+            "title": "Corrected Segments",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DictionaryEntry"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "corrected_segments"
+        ],
+        "title": "DictionaryList",
+        "type": "object"
+      },
+      "DictionaryPreview": {
+        "properties": {
+          "recordings": {
+            "title": "Recordings",
+            "type": "integer"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/DictionarySample"
+            },
+            "title": "Samples",
+            "type": "array"
+          },
+          "segments": {
+            "title": "Segments",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "segments",
+          "recordings",
+          "samples"
+        ],
+        "title": "DictionaryPreview",
+        "type": "object"
+      },
+      "DictionarySample": {
+        "properties": {
+          "after": {
+            "title": "After",
+            "type": "string"
+          },
+          "before": {
+            "title": "Before",
+            "type": "string"
+          },
+          "start_ms": {
+            "title": "Start Ms",
+            "type": "integer"
+          },
+          "video_id": {
+            "format": "uuid",
+            "title": "Video Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_id",
+          "start_ms",
+          "before",
+          "after"
+        ],
+        "title": "DictionarySample",
+        "type": "object"
+      },
       "EditorialChange": {
         "properties": {
           "reason": {
@@ -8513,6 +8715,157 @@
         "title": "SpeakerVoiceReferenceListResponse",
         "type": "object"
       },
+      "StreamStartItem": {
+        "properties": {
+          "broadcast_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Broadcast Date"
+          },
+          "content_start_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Start Ms"
+          },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Seconds"
+          },
+          "opening": {
+            "description": "What is said from the start, or from the suggested start",
+            "title": "Opening",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "auto",
+              "review",
+              "none",
+              "manual"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "suggested_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Ms"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "video_id": {
+            "format": "uuid",
+            "title": "Video Id",
+            "type": "string"
+          },
+          "youtube_id": {
+            "title": "Youtube Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_id",
+          "youtube_id",
+          "title",
+          "broadcast_date",
+          "duration_seconds",
+          "status",
+          "content_start_ms",
+          "suggested_ms",
+          "opening"
+        ],
+        "title": "StreamStartItem",
+        "type": "object"
+      },
+      "StreamStartPage": {
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "auto",
+                "review",
+                "none",
+                "manual"
+              ]
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StreamStartItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "counts"
+        ],
+        "title": "StreamStartPage",
+        "type": "object"
+      },
+      "StreamStartUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "start_ms": {
+            "description": "0 when the recording has no pre-show",
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Start Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start_ms"
+        ],
+        "title": "StreamStartUpdate",
+        "type": "object"
+      },
       "Subject": {
         "properties": {
           "kind": {
@@ -9444,6 +9797,18 @@
             ],
             "description": "YouTube channel name",
             "title": "Channel Name"
+          },
+          "content_start_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the broadcast starts after pre-show music; set only when known, on single-video reads",
+            "title": "Content Start Ms"
           },
           "created_at": {
             "anyOf": [
@@ -13755,6 +14120,399 @@
         "summary": "Get search indexing freshness (Admin)",
         "tags": [
           "Admin"
+        ]
+      }
+    },
+    "/admin/transcripts/dictionary": {
+      "get": {
+        "operationId": "list_dictionary_admin_transcripts_dictionary_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DictionaryList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List dictionary entries (Admin)",
+        "tags": [
+          "Transcript clean-up"
+        ]
+      },
+      "post": {
+        "operationId": "create_dictionary_entry_admin_transcripts_dictionary_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DictionaryInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DictionaryEntry"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add a dictionary entry (Admin)",
+        "tags": [
+          "Transcript clean-up"
+        ]
+      }
+    },
+    "/admin/transcripts/dictionary/apply": {
+      "post": {
+        "operationId": "apply_dictionary_admin_transcripts_dictionary_apply_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DictionaryApplied"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Correct a batch of transcripts (Admin)",
+        "tags": [
+          "Transcript clean-up"
+        ]
+      }
+    },
+    "/admin/transcripts/dictionary/preview": {
+      "post": {
+        "operationId": "preview_dictionary_entry_admin_transcripts_dictionary_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DictionaryInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DictionaryPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Show what an entry would change (Admin)",
+        "tags": [
+          "Transcript clean-up"
+        ]
+      }
+    },
+    "/admin/transcripts/dictionary/{entry_id}": {
+      "delete": {
+        "operationId": "delete_dictionary_entry_admin_transcripts_dictionary__entry_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete a dictionary entry (Admin)",
+        "tags": [
+          "Transcript clean-up"
+        ]
+      },
+      "put": {
+        "operationId": "update_dictionary_entry_admin_transcripts_dictionary__entry_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DictionaryInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DictionaryEntry"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change a dictionary entry (Admin)",
+        "tags": [
+          "Transcript clean-up"
+        ]
+      }
+    },
+    "/admin/transcripts/stream-starts": {
+      "get": {
+        "operationId": "list_stream_starts_admin_transcripts_stream_starts_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "review",
+              "enum": [
+                "auto",
+                "review",
+                "none",
+                "manual"
+              ],
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 100000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamStartPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List detected broadcast starts (Admin)",
+        "tags": [
+          "Transcript clean-up"
+        ]
+      }
+    },
+    "/admin/transcripts/stream-starts/{video_id}": {
+      "delete": {
+        "operationId": "reset_stream_start_admin_transcripts_stream_starts__video_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "video_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Video Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamStartItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Return to the detected start (Admin)",
+        "tags": [
+          "Transcript clean-up"
+        ]
+      },
+      "put": {
+        "operationId": "set_stream_start_admin_transcripts_stream_starts__video_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "video_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Video Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StreamStartUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StreamStartItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set a broadcast start (Admin)",
+        "tags": [
+          "Transcript clean-up"
         ]
       }
     },

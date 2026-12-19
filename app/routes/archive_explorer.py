@@ -118,12 +118,14 @@ _EVIDENCE = f"""
         FROM family f JOIN archive_video_tags t ON t.slug=f.slug AND t.status='published'
         JOIN archive_video_taggings vt ON vt.tag_id=t.id WHERE f.kind<>'person'
     ), eligible AS MATERIALIZED (
-        SELECT v.id, coalesce(v.title,v.youtube_id) AS title, v.broadcast_date, v.duration_seconds
+        SELECT v.id, coalesce(v.title,v.youtube_id) AS title, v.broadcast_date, v.duration_seconds, v.content_start_ms
         FROM videos v WHERE v.broadcast_kind<>'no_stream' AND v.youtube_id<>'' AND v.duration_seconds>0
           AND (EXISTS (SELECT FROM segments s WHERE s.video_id=v.id)
             OR EXISTS ({CAPTION_SEGMENT_SQL}))
     ), hits AS MATERIALIZED (
-        SELECT e.*,v.broadcast_date,v.title,v.duration_seconds FROM evidence e JOIN eligible v ON e.video_id=v.id
+        SELECT e.video_id,e.end_ms,e.role,e.snippet,v.broadcast_date,v.title,v.duration_seconds,
+            CASE WHEN e.start_ms IS NOT NULL THEN greatest(e.start_ms,v.content_start_ms) END AS start_ms
+        FROM evidence e JOIN eligible v ON e.video_id=v.id
         WHERE (e.start_ms IS NULL AND e.end_ms IS NULL) OR (e.start_ms>=0 AND e.start_ms<v.duration_seconds*1000 AND e.end_ms>e.start_ms)
     ), picks AS MATERIALIZED (
         SELECT DISTINCT ON (video_id) * FROM hits WHERE :role='all' OR role=:role

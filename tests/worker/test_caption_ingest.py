@@ -63,8 +63,10 @@ def test_ingest_available_captions_can_use_service_seam(mock_video_repo_cls):
         source="direct",
     )
 
-    result = ingest_available_captions(db, limit=1, youtube_service=fake_service)
+    with patch("worker.caption_ingest.clean_transcript") as clean:
+        result = ingest_available_captions(db, limit=1, youtube_service=fake_service)
 
+    clean.assert_called_once_with(db, video_id, "youtube")
     assert result == CaptionIngestionResult(
         attempted=1,
         completed=1,
