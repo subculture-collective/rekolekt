@@ -10,7 +10,7 @@ from sqlalchemy import text
 from app.settings import settings
 
 from .enrichment_exporter import export_enrichment_input
-from .enrichment_preflight import validate_enrichment_input
+from .enrichment_preflight import enrichment_window_ms, validate_enrichment_input
 from .enrichment_queue import OWNER_LOCK
 from .enrichment_runner import EpisodeInput
 from .free_providers import FreeUnavailable
@@ -57,9 +57,7 @@ def validate_generated_candidates(episode: EpisodeInput, result: OpenRouterEpiso
     # controlled category fits, and the taxonomy has no catch-all.
     chapters = result.candidate.chapters
     starts = [chapter.start_ms for chapter in chapters]
-    windows = max(
-        1, math.ceil(episode.duration_ms / (getattr(config, "ARCHIVE_ENRICHMENT_MAX_WINDOW_MINUTES", 90) * 60_000))
-    )
+    windows = max(1, math.ceil(episode.duration_ms / enrichment_window_ms(config)))
     # Every window must have been generated, and the chapters must tile the
     # episode from zero. Window seams need not be chapter starts: a topic that
     # continues across a seam is merged into one chapter.
@@ -472,7 +470,7 @@ def _generate_configured_episode(episode: EpisodeInput, config: Any) -> OpenRout
     return generate_hierarchical_openrouter_enrichment(
         episode,
         generate_window=generate,
-        max_window_ms=int(config.ARCHIVE_ENRICHMENT_MAX_WINDOW_MINUTES * 60_000),
+        max_window_ms=enrichment_window_ms(config),
         max_cost_usd=float(config.ARCHIVE_ENRICHMENT_MAX_COST_USD_PER_VIDEO),
     )
 
@@ -531,7 +529,7 @@ def enrich_video_candidates(
     if len(packet.episodes) != 1:
         raise ValueError("expected exactly one enrichment episode")
     episode = packet.episodes[0]
-    validate_enrichment_input(episode, int(getattr(config, "ARCHIVE_ENRICHMENT_MAX_WINDOW_MINUTES", 90) * 60_000))
+    validate_enrichment_input(episode, enrichment_window_ms(config))
     run_id = deps.create_run(
         db,
         scope="video",
@@ -569,6 +567,7 @@ def enrich_video_candidates(
                 "provider": result.provider,
                 "prompt_version": result.prompt_version,
                 "window_count": result.window_count,
+                "split_window_count": result.split_window_count,
                 "prompt_tokens": result.prompt_tokens,
                 "completion_tokens": result.completion_tokens,
                 "cost_usd": result.cost_usd,

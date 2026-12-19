@@ -19,6 +19,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from app.archive.enrichment_health import QueueGuardrailSnapshot, load_queue_guardrail_snapshot
+from app.archive.enrichment_preflight import enrichment_window_ms
 from app.archive.enrichment_queue import (
     ELIGIBLE_VIDEO_STATE_SQL,
     OWNER_LOCK,
@@ -258,7 +259,7 @@ def run_queue_cycle(
                     "metrics": failure_metrics,
                     "reason": failure_metrics["deferred_reason"],
                 }
-            if failure_metrics.get("stop_free_queue"):
+            if failure_metrics.get("stop_free_queue") or failure_metrics.get("provider_failure", {}).get("free_output"):
                 return {
                     "status": "failed",
                     "video_id": video_id,
@@ -423,7 +424,7 @@ def _main(
                     result = next_job(
                         db,
                         config.ARCHIVE_ENRICHMENT_MODEL,
-                        int(getattr(config, "ARCHIVE_ENRICHMENT_MAX_WINDOW_MINUTES", 90) * 60_000),
+                        enrichment_window_ms(config),
                         allow_caption_only=allow_caption_only,
                     )
                     if result["status"] == "selected":

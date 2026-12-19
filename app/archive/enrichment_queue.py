@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from .enrichment_preflight import IneligibleEnrichmentInputError, preflight_video
+from .enrichment_preflight import FREE_WINDOW_MS, IneligibleEnrichmentInputError, preflight_video
 from .openrouter_enrichment import PROMPT_VERSION
 from .transcript_selection import CAPTION_SEGMENT_SQL
 
@@ -317,7 +317,9 @@ def next_job(
               AND {ELIGIBLE_VIDEO_STATE_SQL}
               AND (CAST(:recovery_video AS uuid) IS NULL OR j.video_id=CAST(:recovery_video AS uuid))
             ORDER BY CASE WHEN j.model='free-v1' AND j.status='retry' AND EXISTS (
-                            SELECT FROM archive_free_requests w WHERE w.video_id=j.video_id AND w.result IS NOT NULL
+                            SELECT FROM archive_free_requests w WHERE w.video_id=j.video_id
+                              AND w.started_at>now()-interval '7 days' AND w.fingerprint IS NOT NULL
+                              AND (w.result IS NOT NULL OR w.reason='output_exhausted')
                         ) THEN -1 WHEN j.status='retry' THEN 2 WHEN j.new_arrival THEN 0 ELSE 1 END,
                      v.uploaded_at DESC NULLS LAST,v.created_at DESC,v.id
             LIMIT 1 FOR UPDATE OF j SKIP LOCKED
@@ -335,7 +337,7 @@ def next_job(
         return {"status": "idle"}
     video_id = str(row["video_id"])
     try:
-        preflight_video(db, video_id, max_window_ms)
+        preflight_video(db, video_id, min(max_window_ms, FREE_WINDOW_MS) if model == "free-v1" else max_window_ms)
     except IneligibleEnrichmentInputError as exc:
         reason = f"transcript_input:{exc}"
         db.execute(
@@ -364,27 +366,42 @@ def finish_job(db: Any, model: str, video_id: str, outcome: dict[str, Any]) -> N
     reason = None if status == "completed" else outcome.get("reason", status)
     quarantine = False
     if status == "failed" and reason == "provider_failure" and outcome.get("metrics", {}).get("run_id"):
-        # Only a durably accounted transport-uncertain failure can continue
-        # unrelated work. Never trust caller-supplied flags or lose its reserve.
-        quarantine = db.execute(
+        # Trust only the matching persisted failure, never flags from the
+        # caller. A free output rejection must have verified, zero-cost usage.
+        local_reason = db.execute(
             text("""
-                SELECT EXISTS (SELECT 1 FROM archive_extraction_runs r
+                SELECT CASE
+                    WHEN r.model_name='free-v1'
+                      AND r.metrics->'provider_failure' IN (
+                          jsonb_build_object('free_output','invalid_output'),
+                          jsonb_build_object('free_output','output_exhausted'))
+                      AND r.metrics->'cost_usd'='0'::jsonb
+                      AND NOT (r.metrics ?| ARRAY['cost_reservation_usd','stop_free_queue'])
+                      AND jsonb_typeof(r.metrics->'prompt_tokens')='number'
+                      AND r.metrics->'prompt_tokens'>'0'::jsonb
+                      AND jsonb_typeof(r.metrics->'completion_tokens')='number'
+                      AND r.metrics->'completion_tokens'>'0'::jsonb
+                    THEN 'free_output_rejected'
+                    WHEN r.error='OpenRouter request outcome uncertain: transport response unavailable'
+                      AND r.metrics->'provider_failure'->>'error_code'='transport_uncertain'
+                      AND r.metrics->'provider_failure'->'usage_reported'='false'::jsonb
+                      AND r.metrics->'provider_failure'->'transient'='false'::jsonb
+                      AND CASE WHEN jsonb_typeof(r.metrics->'cost_reservation_usd')='number'
+                          THEN (r.metrics->>'cost_reservation_usd')::numeric>0 ELSE false END
+                    THEN 'transport_uncertain_quarantined'
+                END
+                FROM archive_extraction_runs r
                 WHERE r.id=CAST(:run_id AS uuid) AND r.video_id=:video_id
                   AND r.model_name=:model AND r.prompt_version=:prompt AND r.status='failed'
-                  AND r.error='OpenRouter request outcome uncertain: transport response unavailable'
-                  AND r.metrics->'provider_failure'->>'error_code'='transport_uncertain'
-                  AND r.metrics->'provider_failure'->'usage_reported'='false'::jsonb
-                  AND r.metrics->'provider_failure'->'transient'='false'::jsonb
-                  AND CASE WHEN jsonb_typeof(r.metrics->'cost_reservation_usd')='number'
-                      THEN (r.metrics->>'cost_reservation_usd')::numeric>0 ELSE false END
                   AND NOT EXISTS (SELECT 1 FROM archive_video_chapters c WHERE c.video_id=r.video_id)
                   AND NOT EXISTS (SELECT 1 FROM archive_label_assignments a
-                      WHERE a.video_id=r.video_id AND a.source='llm'))
+                      WHERE a.video_id=r.video_id AND a.source='llm')
             """),
             {**params(model), "video_id": video_id, "run_id": outcome["metrics"]["run_id"]},
-        ).scalar_one()
-        if quarantine:
-            reason = "transport_uncertain_quarantined"
+        ).scalar_one_or_none()
+        if local_reason:
+            quarantine = True
+            reason = local_reason
     if status == "failed" and reason == "failed" and outcome.get("metrics", {}).get("run_id"):
         quality_rejection = db.execute(
             text("""
@@ -460,7 +477,7 @@ def finish_job(db: Any, model: str, video_id: str, outcome: dict[str, Any]) -> N
                 text("""
             SELECT status FROM archive_enrichment_jobs j WHERE model=:model AND prompt=:prompt
             AND (status='completed' OR (status IN ('retry','parked')
-                AND reason IN ('failed','transport_uncertain_quarantined')))
+                AND reason IN ('failed','transport_uncertain_quarantined','free_output_rejected')))
             AND NOT EXISTS (SELECT 1 FROM archive_extraction_runs r
                 WHERE r.id=j.last_run_id AND r.video_id=j.video_id
                   AND r.model_name=j.model AND r.prompt_version=j.prompt

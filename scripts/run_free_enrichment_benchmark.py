@@ -14,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.archive.enrichment_preflight import FREE_WINDOW_MS
 from app.archive.enrichment_runner import EnrichmentInput, EpisodeInput
 from app.archive.enrichment_service import validate_generated_candidates
 from app.archive.free_providers import ROUTES, _request_body, _reservation_units
@@ -24,6 +25,7 @@ from app.archive.openrouter_enrichment import (
     OpenRouterEpisodeResult,
     OpenRouterResponseValidationError,
     generate_hierarchical_openrouter_enrichment,
+    retry_halves,
 )
 from app.settings import settings
 from scripts.run_topic_enrichment_bakeoff import _build_blind_review, _model_metrics, _result_from_dict
@@ -53,15 +55,21 @@ def _quota_estimate(route: str, episodes: list[EpisodeInput]) -> dict[str, int |
 
     units = 0
     requests = 0
+    extra_requests = extra_units = 0
     for episode in episodes:
-        for _offset, window in _balanced_episode_windows(episode, 90 * 60 * 1000):
+        for _offset, window in _balanced_episode_windows(episode, FREE_WINDOW_MS):
             units += _reservation_units(route, _request_body(window, route))
             requests += 1
+            for _, half in retry_halves(window):
+                extra_units += _reservation_units(route, _request_body(half, route))
+                extra_requests += 1
     return {
         "provider": "openrouter" if route == "glm-5.3" else "cloudflare",
         "model": ROUTES[route],
         "requests": requests,
         "units": units,
+        "max_requests_with_splits": requests + extra_requests,
+        "max_units_with_splits": units + extra_units,
     }
 
 
@@ -125,10 +133,10 @@ def _execute(route: str, episodes: list[EpisodeInput], output: Path, resume: boo
             result = generate_hierarchical_openrouter_enrichment(
                 episode,
                 generate_window=generate,
-                max_window_ms=90 * 60 * 1000,
+                max_window_ms=FREE_WINDOW_MS,
             )
             validate_generated_candidates(
-                episode, result, settings.model_copy(update={"ARCHIVE_ENRICHMENT_MAX_WINDOW_MINUTES": 90})
+                episode, result, settings.model_copy(update={"ARCHIVE_ENRICHMENT_PROVIDER": "free"})
             )
         except Exception as exc:
             record = {"video_id": episode.video_id, "route": route, **_error(exc)}

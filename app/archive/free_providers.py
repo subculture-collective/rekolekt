@@ -224,14 +224,32 @@ def generate_free_window(
     """
     body = _request_body(episode, route)
     payload, elapsed = generate_free_json(episode, route=route, config=config, reserve=reserve, body=body)
-    result = _parse_response(
-        payload,
-        episode,
-        model=ROUTES[route],
-        elapsed=elapsed,
-        defer_category_sustained_validation=True,
-    )
-    return result
+    try:
+        return _parse_response(
+            payload,
+            episode,
+            model=ROUTES[route],
+            elapsed=elapsed,
+            defer_category_sustained_validation=True,
+        )
+    except OpenRouterResponseValidationError as exc:
+        # Only a verified zero-cost answer can be a recording-local failure.
+        # Leave provider errors and malformed response envelopes untouched.
+        if exc.failure_details or payload.get("error") is not None or exc.cost_usd:
+            raise
+        choices = payload.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        if (
+            not isinstance(choice, dict)
+            or choice.get("finish_reason") not in (None, "stop", "length")
+            or choice.get("error") is not None
+        ):
+            raise
+        message = choice.get("message")
+        if isinstance(message, dict) and "content" in message and not message.get("refusal"):
+            exhausted = exc.completion_tokens >= body["max_tokens"] or choice.get("finish_reason") == "length"
+            exc.failure_details = {"free_output": "output_exhausted" if exhausted else "invalid_output"}
+        raise
 
 
 __all__ = [
