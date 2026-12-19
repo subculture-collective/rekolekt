@@ -58,11 +58,32 @@ existing exclusive worker lock. Switching modes leaves the paid queue's pause
 and attempt history in place. Existing chapters, editorial changes and LLM
 assignments prevent automatic replacement.
 
+## Window size and retries
+
+The shared deployment setting stays at 90 minutes. Free chapter generation and
+its benchmark use balanced windows of at most 30 minutes. For example, a
+100-minute recording gets four 25-minute windows. Paid generation keeps its
+configured limit.
+
+If a verified zero-cost answer fails validation at the output limit, the worker
+tries two halves on the same model. It splits each original window at most once,
+and only when both halves contain fewer transcript blocks. Each request must
+reserve quota before sending. The failed request keeps its reservation. The
+benchmark plan shows both the initial estimate and the maximum with splits.
+
 The queue tries chapter routes in order, excluding the dedicated review models.
 After the first successful window it stays on one model for the recording.
-Validated windows can be reused for seven days when the input and prompt still
-match. Quota waits release the job without consuming its quality retry allowance.
+After a quota wait the worker can reuse a split decision and validated halves
+for seven days when the recording, input, route and prompt still match.
+Quota waits release the job without consuming its quality retry allowance.
 A missing secondary review leaves the primary candidates available for editing.
+
+A malformed answer or an exhausted retry parks just that recording as
+`free_output_rejected` when the failed run confirms zero cost, positive token
+counts and no saved chapter or model assignment. It still counts toward the
+rolling failure limit. Three consecutive technical failures pause the queue.
+Authentication failures, unverifiable usage and charges stop the queue
+immediately. Updating the worker leaves existing pauses in place.
 
 ## Monitor and recover
 

@@ -11,7 +11,7 @@ from sqlalchemy import text
 from ..db import session_scope
 from .enrichment_runner import EpisodeInput
 from .free_providers import ROUTES, FreeUnavailable, generate_free_window, units_for_tokens
-from .openrouter_enrichment import PROMPT_VERSION, OpenRouterEpisodeResult
+from .openrouter_enrichment import PROMPT_VERSION, OpenRouterEpisodeResult, OpenRouterResponseValidationError
 
 FREE_MODEL = "free-v1"
 REVIEW_MODELS = {"gpt-oss-120b", "glm-4.7-flash"}
@@ -114,7 +114,10 @@ def _finish(
         units = units_for_tokens(route, result.prompt_tokens, result.completion_tokens)
     delay = error.retry_seconds if isinstance(error, FreeUnavailable) else None
     reason = error.reason if isinstance(error, FreeUnavailable) else "validation_failed" if error else None
-    if getattr(error, "failure_details", {}).get("billing_guard"):
+    details = getattr(error, "failure_details", {})
+    if details.get("free_output"):
+        reason = details["free_output"]
+    if details.get("billing_guard"):
         reason = "billing_guard"
     with session_scope() as db:
         db.execute(
@@ -143,7 +146,7 @@ def _finish(
 def clear_windows(db: Any, video_id: str) -> None:
     db.execute(
         text("""UPDATE archive_free_requests SET result=NULL, fingerprint=NULL
-                       WHERE video_id=:id AND result IS NOT NULL"""),
+                       WHERE video_id=:id AND fingerprint IS NOT NULL"""),
         {"id": video_id},
     )
 
@@ -168,8 +171,9 @@ class FreeRouter:
                 cached = (
                     db.execute(
                         text("""
-                    SELECT route,result FROM archive_free_requests
-                    WHERE video_id=:id AND fingerprint=:key AND result IS NOT NULL
+                    SELECT route,result,reason FROM archive_free_requests
+                    WHERE video_id=:id AND fingerprint=:key
+                      AND (result IS NOT NULL OR reason='output_exhausted')
                       AND route=ANY(:routes) AND started_at>now()-interval '7 days'
                     ORDER BY started_at DESC LIMIT 1
                 """),
@@ -180,6 +184,17 @@ class FreeRouter:
                 )
             if cached:
                 self.route = cached["route"]
+                if cached["reason"] == "output_exhausted":
+                    # Resume the halves after a quota wait without paying for the parent again.
+                    raise OpenRouterResponseValidationError(
+                        "previous window exhausted its output limit",
+                        provider=cached["route"],
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        elapsed_seconds=0,
+                        cost_usd=0,
+                        failure_details={"free_output": "output_exhausted"},
+                    )
                 return OpenRouterEpisodeResult.model_validate(cached["result"])
 
         request_id = None
@@ -196,8 +211,11 @@ class FreeRouter:
                 result = generate_free_window(episode, route=route, config=self.config, reserve=reserve)
             except Exception as exc:
                 if request_id is not None:
-                    _finish(request_id, started, route=route, error=exc)
-                if not isinstance(exc, FreeUnavailable):
+                    exhausted = getattr(exc, "failure_details", {}).get("free_output") == "output_exhausted"
+                    if exhausted:
+                        self.route = route
+                    _finish(request_id, started, route=route, error=exc, fingerprint=fingerprint if exhausted else None)
+                if not isinstance(exc, FreeUnavailable) or not exc.transient:
                     raise
                 unavailable.append(exc)
                 continue

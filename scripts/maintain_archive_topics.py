@@ -13,7 +13,7 @@ from sqlalchemy import text
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.archive.enrichment_preflight import IneligibleEnrichmentInputError, preflight_video
+from app.archive.enrichment_preflight import IneligibleEnrichmentInputError, enrichment_window_ms, preflight_video
 from app.archive.enrichment_publication import invalidate_enrichment_views
 from app.archive.enrichment_queue import MAX_ATTEMPTS, PRISTINE_SQL, params
 from app.archive.labeling.normalization import is_safe_entity_alias, normalized_alias
@@ -71,7 +71,7 @@ def plan_enrichment(db, *, limit: int, allow_caption_only: bool, video_id: str |
     for row in rows:
         video = dict(row)
         try:
-            preflight_video(db, str(video["id"]), settings.ARCHIVE_ENRICHMENT_MAX_WINDOW_MINUTES * 60_000)
+            preflight_video(db, str(video["id"]), enrichment_window_ms(settings))
         except IneligibleEnrichmentInputError as exc:
             skipped.append({**video, "reason": str(exc)})
         else:
