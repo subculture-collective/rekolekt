@@ -132,7 +132,10 @@ def _load_preferred_source_segments(db: Any, video_id: str) -> tuple[str, list[d
     duration_row = None
     if hasattr(db, "execute"):
         duration_row = _fetch_first_dict(
-            db.execute(text("SELECT duration_seconds FROM videos WHERE id = :video_id"), {"video_id": video_id})
+            db.execute(
+                text("SELECT duration_seconds, content_start_ms FROM videos WHERE id = :video_id"),
+                {"video_id": video_id},
+            )
         )
     duration_ms = int((duration_row or {}).get("duration_seconds") or 0) * 1000
     if duration_ms <= 0:
@@ -142,7 +145,8 @@ def _load_preferred_source_segments(db: Any, video_id: str) -> tuple[str, list[d
         youtube_segments,
         duration_ms=max(1, duration_ms),
     )
-    return selected.source, selected.segments
+    content_start_ms = int((duration_row or {}).get("content_start_ms") or 0)
+    return selected.source, [row for row in selected.segments if int(row["end_ms"]) > content_start_ms]
 
 
 DETERMINISTIC_LABEL_VERSION = "canonical-alias-v1"

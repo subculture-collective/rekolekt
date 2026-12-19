@@ -144,7 +144,7 @@ def _recent_evidence_for_videos(db, videos: list[VideoInfo], limit: int = 24) ->
                         EXISTS (SELECT 1 FROM youtube_transcripts yt WHERE yt.video_id = v.id) AS has_youtube_transcript,
                         s.start_ms, s.end_ms, s.text AS snippet, 0 AS transcript_source_priority
                     FROM videos v
-                    JOIN segments s ON s.video_id = v.id
+                    JOIN segments s ON s.video_id = v.id AND s.end_ms > COALESCE(v.content_start_ms, 0)
                     WHERE v.id IN ({placeholders})
 
                     UNION ALL
@@ -159,7 +159,7 @@ def _recent_evidence_for_videos(db, videos: list[VideoInfo], limit: int = 24) ->
                         ys.start_ms, ys.end_ms, ys.text AS snippet, 1 AS transcript_source_priority
                     FROM videos v
                     JOIN youtube_transcripts yt ON yt.video_id = v.id
-                    JOIN youtube_segments ys ON ys.youtube_transcript_id = yt.id
+                    JOIN youtube_segments ys ON ys.youtube_transcript_id = yt.id AND ys.end_ms > COALESCE(v.content_start_ms, 0)
                     WHERE v.id IN ({placeholders})
                 ) transcript_segments
                 ORDER BY COALESCE(uploaded_at, created_at) DESC NULLS LAST, transcript_source_priority ASC, start_ms ASC

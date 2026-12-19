@@ -28,10 +28,17 @@ PUBLIC_LABEL = """
     )
 """
 
+# Matches in the pre-show music are lyrics, not subjects of the broadcast.
+#
 # Earlier alias extraction published some windows on a bare name before the
 # alias was marked ambiguous. A human can still approve an individual window.
 PUBLIC_ASSIGNMENT = """
     a.status IN ('auto_published', 'admin_approved') AND a.publish_tier IN ('gold', 'silver')
+    AND NOT EXISTS (
+        SELECT 1 FROM videos pre WHERE pre.id = a.video_id
+          AND CASE WHEN a.unit_type = 'chapter' THEN a.end_ms <= pre.content_start_ms
+                   ELSE a.start_ms < pre.content_start_ms END
+    )
     AND (
         a.unit_type <> 'chapter' OR EXISTS (
             SELECT 1 FROM archive_video_chapters c

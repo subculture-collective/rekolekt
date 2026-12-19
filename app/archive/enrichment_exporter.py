@@ -38,6 +38,7 @@ def _candidate_videos(
                     v.broadcast_date,
                     v.broadcast_date_source,
                     v.broadcast_kind,
+                    v.content_start_ms,
                     v.category
                 FROM videos AS v
                 WHERE COALESCE(v.duration_seconds, 0) >= :minimum_duration_seconds
@@ -135,7 +136,7 @@ def _youtube_segments(db: Any, video_id: str) -> list[dict[str, Any]]:
 
 
 def _selected_video_blocks(
-    db: Any, video_id: str, duration_ms: int, max_blocks: int
+    db: Any, video_id: str, duration_ms: int, max_blocks: int, content_start_ms: int = 0
 ) -> tuple[list[TranscriptBlockInput], TranscriptSource, float, str]:
     native = _native_blocks(db, video_id, duration_ms, max_blocks)
     youtube = _youtube_segments(db, video_id)
@@ -159,7 +160,7 @@ def _selected_video_blocks(
         start_ms = max(0, int(row["start_ms"]))
         end_ms = min(duration_ms, int(row["end_ms"]))
         cleaned = _clean_transcript_text(row["text"])
-        if start_ms >= duration_ms or end_ms <= start_ms or not cleaned:
+        if start_ms >= duration_ms or end_ms <= max(start_ms, content_start_ms) or not cleaned:
             continue
         blocks.append(
             TranscriptBlockInput(
@@ -207,7 +208,12 @@ def export_enrichment_input(
     for video in selected:
         duration_ms = int(video.get("duration_seconds") or 0) * 1000
         blocks, transcript_source, transcript_coverage, selection_reason = _selected_video_blocks(
-            db, str(video["id"]), duration_ms, max_blocks_per_video
+            db,
+            str(video["id"]),
+            duration_ms,
+            max_blocks_per_video,
+            # A generation window (30 minutes) must keep some transcript.
+            min(int(video.get("content_start_ms") or 0), 20 * 60_000),
         )
         if not blocks:
             continue

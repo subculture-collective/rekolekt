@@ -259,7 +259,7 @@ _FIRST_NATIVE_SEGMENT = """
                 JOIN LATERAL (
                     SELECT segment.id, segment.start_ms, segment.end_ms, segment.text, segment.speaker_label
                     FROM segments segment
-                    WHERE segment.video_id = v.id
+                    WHERE segment.video_id = v.id AND segment.end_ms > COALESCE(v.content_start_ms, 0)
                     ORDER BY segment.start_ms ASC
                     LIMIT 1
                 ) s ON true"""
@@ -269,9 +269,20 @@ _FIRST_CAPTION_SEGMENT = """
                     SELECT segment.id, segment.start_ms, segment.end_ms, segment.text
                     FROM youtube_segments segment
                     WHERE segment.youtube_transcript_id = yt.id
+                      AND segment.end_ms > COALESCE(v.content_start_ms, 0)
                     ORDER BY segment.start_ms ASC
                     LIMIT 1
                 ) ys ON true"""
+
+
+# Text before the broadcast starts is pre-show music. These joins go in the
+# final queries, not the shared WHERE lists, because the match estimate above
+# reads the segment tables alone.
+_NATIVE_LINES = """segments s
+                JOIN videos v ON s.video_id = v.id AND s.end_ms > COALESCE(v.content_start_ms, 0)"""
+_CAPTION_LINES = """youtube_segments ys
+                JOIN youtube_transcripts yt ON yt.id = ys.youtube_transcript_id
+                JOIN videos v ON yt.video_id = v.id AND ys.end_ms > COALESCE(v.content_start_ms, 0)"""
 
 
 class SearchRepository:
@@ -321,7 +332,7 @@ class SearchRepository:
             f"{text_rank} AS rank, "
             f"CASE WHEN {title_match} THEN 1 ELSE 0 END AS title_match"
         )
-        from_clause = "segments s JOIN videos v ON s.video_id = v.id"
+        from_clause = _NATIVE_LINES
 
         result_order = order_by.replace("v.", "").replace("s.", "")
         sql = f"""
@@ -408,9 +419,7 @@ class SearchRepository:
                     v.duration_seconds,
                     v.title AS video_title,
                     v.channel_name
-                FROM youtube_segments ys
-                JOIN youtube_transcripts yt ON yt.id = ys.youtube_transcript_id
-                JOIN videos v ON yt.video_id = v.id
+                FROM {_CAPTION_LINES}
                 WHERE {" AND ".join(text_where)}
                 ORDER BY {order_by}
                 LIMIT :branch_limit
@@ -516,8 +525,7 @@ class SearchRepository:
                     v.duration_seconds,
                     v.title AS video_title,
                     v.channel_name
-                FROM segments s
-                JOIN videos v ON s.video_id = v.id
+                FROM {_NATIVE_LINES}
                 WHERE {" AND ".join(native_where)}
                 ORDER BY {order_by}
                 LIMIT :branch_limit
@@ -555,9 +563,7 @@ class SearchRepository:
                     v.duration_seconds,
                     v.title AS video_title,
                     v.channel_name
-                FROM youtube_segments ys
-                JOIN youtube_transcripts yt ON yt.id = ys.youtube_transcript_id
-                JOIN videos v ON yt.video_id = v.id
+                FROM {_CAPTION_LINES}
                 WHERE {" AND ".join(youtube_where)}
                 ORDER BY {order_by}
                 LIMIT :branch_limit
@@ -626,15 +632,13 @@ class SearchRepository:
             )
             branches = [
                 f"""SELECT s.video_id, s.start_ms, false AS title_only
-                FROM segments s JOIN videos v ON s.video_id = v.id
+                FROM {_NATIVE_LINES}
                 WHERE {" AND ".join(native_where)}""",
                 f"""SELECT v.id AS video_id, s.start_ms, true AS title_only
                 FROM videos v{_FIRST_NATIVE_SEGMENT}
                 WHERE {" AND ".join(native_title_where)}""",
                 f"""SELECT yt.video_id, ys.start_ms, false AS title_only
-                FROM youtube_segments ys
-                JOIN youtube_transcripts yt ON yt.id = ys.youtube_transcript_id
-                JOIN videos v ON yt.video_id = v.id
+                FROM {_CAPTION_LINES}
                 WHERE {" AND ".join(youtube_where)}""",
                 f"""SELECT DISTINCT ON (yt.video_id) yt.video_id, ys.start_ms, true AS title_only
                 FROM youtube_transcripts yt
@@ -646,19 +650,17 @@ class SearchRepository:
             text_where, title_where, _expressions = _native_branches(q, video_id, filters, params)
             branches = [
                 f"""SELECT s.video_id, s.start_ms, false AS title_only
-                FROM segments s JOIN videos v ON s.video_id = v.id
+                FROM {_NATIVE_LINES}
                 WHERE {" AND ".join(text_where)}""",
                 f"""SELECT s.video_id, s.start_ms, true AS title_only
-                FROM segments s JOIN videos v ON s.video_id = v.id
+                FROM {_NATIVE_LINES}
                 WHERE {" AND ".join(title_where)}""",
             ]
         else:
             text_where, title_where, _expressions = _youtube_branches(q, video_id, filters, params)
             branches = [
                 f"""SELECT yt.video_id, ys.start_ms, false AS title_only
-                FROM youtube_segments ys
-                JOIN youtube_transcripts yt ON yt.id = ys.youtube_transcript_id
-                JOIN videos v ON yt.video_id = v.id
+                FROM {_CAPTION_LINES}
                 WHERE {" AND ".join(text_where)}""",
                 f"""SELECT DISTINCT ON (yt.video_id) yt.video_id, ys.start_ms, true AS title_only
                 FROM youtube_transcripts yt

@@ -8,11 +8,12 @@ from typing import Any, Callable
 
 from sqlalchemy import text
 
-from app import crud, transcript_corrections
+from app import crud
 from app.archive.broadcast_dates import broadcast_columns
 from app.cache import invalidate_video_data
 from app.logging_config import get_logger
 from app.settings import settings
+from app.transcript_cleanup import clean_transcript
 from app.transcripts.blocks import build_transcript_blocks
 from app.transcripts.types import TranscriptSegment
 from worker.audio import Chunk, chunk_audio, download_audio, ensure_wav_16k
@@ -35,7 +36,7 @@ class NativePipelineDependencies:
     transcribe_chunk: Callable[..., tuple[list[dict[str, Any]], dict[str, Any] | None]] = transcribe_chunk
     diarize_and_align: Callable[[Path, list[dict[str, Any]]], list[dict[str, Any]]] = diarize_and_align
     replace_transcript_blocks: Callable[[Any, Any, list[Any]], Any] = crud.replace_transcript_blocks
-    reapply_corrections: Callable[[Any, Any, str], None] = transcript_corrections.reapply_corrections
+    clean_transcript: Callable[[Any, Any, str], None] = clean_transcript
     refresh_job_state: Callable[[Any, Any], None] | None = None
 
 
@@ -490,7 +491,7 @@ def _persist_transcript(ctx: VideoPipelineContext, deps: NativePipelineDependenc
             ]
         )
         deps.replace_transcript_blocks(conn, ctx.video_id, blocks)
-        deps.reapply_corrections(conn, ctx.video_id, "whisper")
+        deps.clean_transcript(conn, ctx.video_id, "whisper")
         deps.logger.info("Marking video as completed")
         completed = conn.execute(
             text("""

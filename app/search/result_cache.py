@@ -35,7 +35,10 @@ _CORPUS_VERSION_SQL = text("""
     SELECT (SELECT max(id) FROM segments),
            (SELECT max(id) FROM youtube_segments),
            (SELECT count(*) FROM videos),
-           (SELECT max(updated_at) FROM videos)
+           (SELECT max(updated_at) FROM videos),
+           (SELECT sum(content_start_ms) FROM videos),
+           (SELECT max(updated_at) FROM dictionary_edits),
+           (SELECT count(*) FROM dictionary_edits)
 """)
 
 
