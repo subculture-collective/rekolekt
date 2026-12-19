@@ -64,6 +64,11 @@ def params(model: str, allow_caption_only: bool = False) -> dict[str, Any]:
 
 def discover_jobs(db: Any, model: str, *, allow_caption_only: bool = False) -> int:
     """First scan is backfill; later discoveries are priority arrivals."""
+    if model == "free-v1":
+        # Expire draft payloads even when their recording remains parked.
+        # Retain the request and its original capacity charge for auditing.
+        db.execute(text("""UPDATE archive_free_requests SET result=NULL,fingerprint=NULL
+            WHERE fingerprint IS NOT NULL AND started_at<=now()-interval '7 days'"""))
     values = params(model, allow_caption_only)
     initialized = db.execute(
         text("""

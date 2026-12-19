@@ -150,6 +150,8 @@ class EpisodeEnrichmentCandidate(BaseModel):
 
 
 class OpenRouterResponseValidationError(ValueError):
+    free_request_id: int | None = None
+
     def __init__(
         self,
         message: str,
@@ -531,6 +533,7 @@ def _parse_response(
     model: str,
     elapsed: float,
     defer_category_sustained_validation: bool = False,
+    prior_chapters: list[EpisodeChapterCandidate] | None = None,
 ) -> OpenRouterEpisodeResult:
     raw_usage = payload.get("usage")
     usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
@@ -583,6 +586,10 @@ def _parse_response(
         raw_candidate = json.loads(content)
     except json.JSONDecodeError as exc:
         raise invalid("OpenRouter response was not JSON") from exc
+    if prior_chapters is not None:
+        if not isinstance(raw_candidate, dict) or set(raw_candidate) != {"subjects", "keywords", "categories"}:
+            raise invalid("invalid label output")
+        raw_candidate["chapters"] = [c.model_dump() for c in prior_chapters]
     first_boundary_normalized = False
     summaries_truncated = 0
     label_values_trimmed = 0
@@ -948,13 +955,14 @@ def generate_hierarchical_openrouter_enrichment(
     generate_window: Callable[[EpisodeInput], OpenRouterEpisodeResult],
     max_window_ms: int = 90 * 60 * 1000,
     max_cost_usd: float | None = None,
+    allow_splits: bool = True,
 ) -> OpenRouterEpisodeResult:
     """Generate bounded window outlines and merge them into one complete candidate."""
     if max_cost_usd is not None and max_cost_usd <= 0:
         raise ValueError("max enrichment cost must be positive")
     windows = _balanced_episode_windows(episode, max_window_ms)
     window_results: list[tuple[int, OpenRouterEpisodeResult]] = []
-    pending = deque((offset, window, True) for offset, window in windows)
+    pending = deque((offset, window, allow_splits) for offset, window in windows)
     usage: list[OpenRouterEpisodeResult | OpenRouterResponseValidationError] = []
     while pending:
         offset_ms, window, can_split = pending.popleft()

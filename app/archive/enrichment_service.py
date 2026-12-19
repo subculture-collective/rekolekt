@@ -28,6 +28,7 @@ from .openrouter_enrichment import (
     CATEGORY_LABELS,
     PROMPT_VERSION,
     OpenRouterEpisodeResult,
+    OpenRouterResponseValidationError,
     generate_hierarchical_openrouter_enrichment,
     generate_openrouter_episode_enrichment,
 )
@@ -637,10 +638,26 @@ def enrich_video_candidates(
             if isinstance(failure, FreeUnavailable) and failure.transient:
                 failure_metrics["deferred_seconds"] = failure.retry_seconds
                 failure_metrics["deferred_reason"] = failure.reason
+            elif (
+                isinstance(exc.__cause__, OpenRouterResponseValidationError)
+                and exc.__cause__.free_request_id is not None
+                and details in ({"free_output": "invalid_output"}, {"free_output": "output_exhausted"})
+                and failure_metrics.get("cost_usd") == 0
+                and exc.__cause__.prompt_tokens > 0
+                and exc.__cause__.completion_tokens > 0
+            ):
+                # Retain completed stages and parent split decisions. A terminal
+                # child must be eligible for a real request on an explicit retry.
+                db.execute(
+                    text("""UPDATE archive_free_requests SET fingerprint=NULL
+                     WHERE id=:id AND video_id=:video AND status='failed'"""),
+                    {"id": exc.__cause__.free_request_id, "video": video_id},
+                )
             else:
                 clear_windows(db, video_id)
                 if (
                     isinstance(failure, FreeUnavailable)
+                    or details.get("provider_rejected")
                     or details.get("billing_guard")
                     or failure_metrics.get("cost_usd", 0) != 0
                 ):

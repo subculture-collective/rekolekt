@@ -7,7 +7,9 @@ labels and chapters already in the candidate. It cannot merge subjects or publis
 
 ## Before switching
 
-Apply migration `20261218_free_inference`. Keep the production worker disabled or on
+Apply migrations through `20261219_free_diagnostics` before deploying the worker.
+The new nullable column on `archive_free_requests` leaves past usage intact.
+Keep the production worker disabled or on
 its existing configuration during evaluation. Run the
 [benchmark](../product/topic-enrichment-benchmark.md#free-provider-canary) first.
 Its default plan needs no credentials. An explicit run requires the migrated
@@ -65,6 +67,14 @@ its benchmark use balanced windows of at most 30 minutes. For example, a
 100-minute recording gets four 25-minute windows. Paid generation keeps its
 configured limit.
 
+On `glm-4.7-flash`, each window has two requests. The first produces only
+chapters with supporting block indexes. The second reads the original
+transcript to identify subjects, keywords and categories. It cannot rewrite the
+chapters. The worker checks citations and transcript matches before saving
+drafts. Each stage reserves quota separately. Allow for two requests per
+window and up to six if a failed label request triggers a split. Other chapter
+models still use one combined request per window.
+
 If a verified zero-cost answer fails validation at the output limit, the worker
 tries two halves on the same model. It splits each original window at most once,
 and only when both halves contain fewer transcript blocks. Each request must
@@ -73,8 +83,12 @@ benchmark plan shows both the initial estimate and the maximum with splits.
 
 The queue tries chapter routes in order, excluding the dedicated review models.
 After the first successful window it stays on one model for the recording.
-After a quota wait the worker can reuse a split decision and validated halves
-for seven days when the recording, input, route and prompt still match.
+After a quota wait or an isolated output rejection, the worker can reuse
+validated chapters, complete windows and parent split decisions for seven days.
+Reuse requires the same recording, input, route and prompt. A parked recording
+still requires an explicit retry. Only the unfinished stage needs a new request.
+A successful recording or a safety stop clears cached work. Each free queue
+discovery also clears expired drafts, leaving request counts and charges intact.
 Quota waits release the job without consuming its quality retry allowance.
 A missing secondary review leaves the primary candidates available for editing.
 
@@ -84,6 +98,28 @@ counts and no saved chapter or model assignment. It still counts toward the
 rolling failure limit. Three consecutive technical failures pause the queue.
 Authentication failures, unverifiable usage and charges stop the queue
 immediately. Updating the worker leaves existing pauses in place.
+
+## Diagnose output limits
+
+Read `archive_free_requests.diagnostics` for each generation request. The
+benchmark also includes these fields in `request_diagnostics`. The worker
+records the stage, output limit, verified token counts, recognized finish
+reason, visible character count and whether the message included a reasoning
+field. It never saves reasoning text in diagnostics. A null `reasoning_tokens`
+means the provider omitted the count or returned an invalid value. Only an
+explicit zero means the provider reported zero. Reasoning tokens are part of
+completion usage and never count twice against quota.
+
+```sql
+SELECT started_at, status, reason, units, diagnostics
+FROM archive_free_requests
+WHERE route = 'glm-4.7-flash'
+ORDER BY started_at DESC LIMIT 20;
+```
+
+A length stop with empty content alone cannot identify where the model spent
+its tokens. Compare both stages on the [same interval](../product/topic-enrichment-benchmark.md#free-provider-canary)
+before testing a whole recording.
 
 ## Monitor and recover
 

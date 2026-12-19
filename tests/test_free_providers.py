@@ -178,3 +178,18 @@ def test_missing_or_unverifiable_usage_stops_processing(route, usage, monkeypatc
     with pytest.raises(OpenRouterResponseValidationError, match="could not be verified") as failure:
         generate_free_window(_episode(), route=route, config=_config(), reserve=lambda *args: None)
     assert failure.value.failure_details["billing_guard"] is True
+
+
+@pytest.mark.parametrize("reported,expected", [(None, None), (True, None), (-2, None), (7, None), (0, 0), (3, 3)])
+def test_free_diagnostics_only_report_verified_counts(reported, expected):
+    from app.archive.free_providers import _diagnostics
+
+    payload = _payload()
+    payload["usage"]["completion_tokens_details"] = {"reasoning_tokens": reported}
+    choice = payload["choices"][0]
+    choice["finish_reason"] = "untrusted text"
+    choice["message"]["reasoning"] = "untrusted text"
+    metrics = _diagnostics(payload)
+    assert metrics["reasoning_tokens"] == expected
+    assert metrics["finish_reason"] is None and metrics["has_reasoning_field"]
+    assert "untrusted" not in str(metrics)
