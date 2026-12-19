@@ -563,6 +563,71 @@ def test_persist_enrichment_publishes_grounded_topics_drops_noise_and_holds_junk
     assert metrics["held_for_review_labels"] == 1
 
 
+@pytest.mark.parametrize("free", [True, False])
+def test_free_output_only_creates_topics_with_repeated_mentions(free):
+    from app.archive.free_providers import ROUTES
+
+    # Block counts: three for the sustained and explicit phrases, two for "soda flop".
+    texts = [
+        "Cuban coast guard fired. Dicksuck Mountain. Mark Carney spoke. A soda flop. Secret files.",
+        "The Cuban coast guard again. Dicksuck Mountain. The soda flop. Old candidate.",
+        "Cuban coast guard statement. Dicksuck Mountain.",
+    ]
+    episode = EpisodeInput(
+        video_id="video-1",
+        duration_ms=1_800_000,
+        blocks=[
+            {"block_index": i, "start_ms": i * 600_000, "end_ms": (i + 1) * 600_000, "text": value}
+            for i, value in enumerate(texts)
+        ],
+    )
+    chapters = [
+        {"start_ms": 0, "title": "Opening segment", "summary": "Opening discussion.", "evidence_block_indexes": [0]},
+    ]
+    subjects = ["Cuban coast guard", "Mark Carney", "Old candidate"]
+    keywords = ["soda flop", "Dicksuck Mountain", "Secret files"]
+    result = _grounding_result(episode, chapters)
+    result = result.model_copy(
+        update={
+            "model": ROUTES["glm-4.7-flash"] if free else "deepseek/deepseek-v4-pro",
+            "candidate": result.candidate.model_copy(update={"subjects": subjects, "keywords": keywords}),
+        }
+    )
+    existing = {
+        "Mark Carney": {"id": "Mark Carney", "slug": "mark-carney", "status": "published", "source": "automatic"},
+        "Old candidate": {"id": "Old candidate", "slug": "old-candidate", "status": "candidate", "source": "automatic"},
+        "Secret files": {"id": "Secret files", "slug": "secret-files", "status": "hidden", "source": "automatic"},
+    }
+    assignments = []
+    upserted = []
+
+    def upsert_label(_db, **kwargs):
+        upserted.append(kwargs["label"])
+        return kwargs["label"]
+
+    metrics = persist_enrichment_candidates(
+        _Db(),
+        episode,
+        result,
+        run_id="run-1",
+        dependencies=EnrichmentPersistenceDependencies(
+            upsert_label=upsert_label,
+            insert_assignment=lambda _db, **kwargs: assignments.append(kwargs),
+            resolve_label=lambda _db, label: existing.get(label),
+        ),
+    )
+    stored = {item["label_id"] for item in assignments}
+    assert metrics["skipped_refused_labels"] == 1
+    if free:
+        # One mention is enough for a published topic; a filtered label is never created.
+        assert stored == set(upserted) == {"Cuban coast guard", "Mark Carney"}
+        assert metrics["filtered_topics"] == ["Old candidate", "soda flop", "Dicksuck Mountain"]
+        assert metrics["labels"] == 2
+    else:
+        assert stored == {*subjects, "soda flop", "Dicksuck Mountain"}
+        assert "filtered_topics" not in metrics
+
+
 def _grounding_result(episode, chapters):
     return OpenRouterEpisodeResult(
         video_id=episode.video_id,
