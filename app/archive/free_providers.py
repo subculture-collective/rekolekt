@@ -137,6 +137,7 @@ def _stage_body(body: dict[str, Any], stage: str) -> None:
 Start at 0. Start later chapters at the start_ms of their first block. Cite 1-3 supporting block indexes within each chapter.
 Use specific, safe titles and brief factual summaries. Omit profanity, quotations, sponsor copy and filler."""
     else:
+        body["chat_template_kwargs"] = {"enable_thinking": False}
         fields.pop("chapters")
         fields["subjects"]["maxItems"] = 6
         fields["keywords"]["maxItems"] = 8
@@ -352,6 +353,8 @@ def generate_free_window(
     body = _request_body(episode, route, stage)
     if diagnostics is not None:
         diagnostics.update(stage=stage, max_tokens=body["max_tokens"])
+        if stage == "labels":
+            diagnostics["thinking_requested"] = body["chat_template_kwargs"]["enable_thinking"]
     payload, elapsed = generate_free_json(episode, route=route, config=config, reserve=reserve, body=body)
     if diagnostics is not None:
         diagnostics.update(_diagnostics(payload))

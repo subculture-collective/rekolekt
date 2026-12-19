@@ -1,5 +1,6 @@
 """Real PostgreSQL accounting and routing with no external inference."""
 
+import hashlib
 import json
 from uuid import uuid4
 
@@ -514,6 +515,10 @@ def test_flash_separate_stages_and_safe_usage(setup, db_session, monkeypatch):
     assert result["metrics"]["completion_tokens"] == 80
     assert result["metrics"]["chapters"] and result["metrics"]["assignments"]
     for i, body in enumerate(bodies):
+        if i % 2:
+            assert body["chat_template_kwargs"]["enable_thinking"] is False
+        else:
+            assert "chat_template_kwargs" not in body
         fields = {"chapters"} if i % 2 == 0 else {"subjects", "keywords", "categories"}
         schema = body["response_format"]["json_schema"]["schema"]
         assert set(schema["required"]) == set(schema["properties"]) == fields
@@ -522,8 +527,20 @@ def test_flash_separate_stages_and_safe_usage(setup, db_session, monkeypatch):
         assert ("chapter_guidance" in prompt) == (not i % 2)
     diagnostics = db_session.scalars(text("SELECT diagnostics FROM archive_free_requests ORDER BY id")).all()
     assert [d["stage"] for d in diagnostics] == ["chapters", "labels"] * 4
+    assert [d.get("thinking_requested") for d in diagnostics] == [None, False] * 4
     assert all(d["reasoning_tokens"] == 2 and d["finish_reason"] == "stop" for d in diagnostics)
     assert "secret scratch" not in str(diagnostics)
+
+
+def test_flash_label_change_reuses_chapters_but_skips_old_window_results_and_split_markers(setup):
+    _, episode = setup
+
+    def previous_key(stage):
+        version = f"{PROMPT_VERSION}/flash-stages-v1/{stage}"
+        return hashlib.sha256((version + "\n" + episode.model_dump_json()).encode()).hexdigest()
+
+    assert routing.window_key(episode, "glm-4.7-flash", partial=True) == previous_key("chapters")
+    assert routing.window_key(episode, "glm-4.7-flash") != previous_key("window")
 
 
 def test_flash_retry_retains_validated_work_and_drops_terminal_marker(setup, db_session, monkeypatch):

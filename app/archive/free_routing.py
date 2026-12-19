@@ -168,7 +168,9 @@ def window_key(episode: EpisodeInput, route: str, *, partial: bool = False) -> s
     # Unmodified routes can still use work saved before the staged prompt.
     version = PROMPT_VERSION
     if route == FLASH:
-        version += f"/{FLASH_PROMPT}/{'chapters' if partial else 'window'}"
+        # Prior chapters are identical. Label results and split decisions used the old thinking mode.
+        stage = "chapters" if partial else "window/labels-no-thinking"
+        version += f"/{FLASH_PROMPT}/{stage}"
     key = version + "\n" + episode.model_dump_json()
     return hashlib.sha256(key.encode()).hexdigest()
 

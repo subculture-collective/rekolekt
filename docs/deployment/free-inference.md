@@ -70,7 +70,8 @@ configured limit.
 On `glm-4.7-flash`, each window has two requests. The first produces only
 chapters with supporting block indexes. The second reads the original
 transcript to identify subjects, keywords and categories. It cannot rewrite the
-chapters. The worker checks citations and transcript matches before saving
+chapters. Only the label request sends `chat_template_kwargs.enable_thinking=false`.
+The worker checks citations and transcript matches before saving
 drafts. Each stage reserves quota separately. Allow for two requests per
 window and up to six if a failed label request triggers a split. Other chapter
 models still use one combined request per window.
@@ -116,6 +117,10 @@ FROM archive_free_requests
 WHERE route = 'glm-4.7-flash'
 ORDER BY started_at DESC LIMIT 20;
 ```
+
+For Flash labels, `thinking_requested` records the setting sent to the provider.
+A value of `false` does not confirm the provider honored the request. Check
+the finish reason, visible output and reported usage together.
 
 A length stop with empty content alone cannot identify where the model spent
 its tokens. Compare both stages on the [same interval](../product/topic-enrichment-benchmark.md#free-provider-canary)

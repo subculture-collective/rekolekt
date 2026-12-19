@@ -104,6 +104,7 @@ def test_glm_uses_only_decart_strict_free_request(monkeypatch):
         "max_price": {"prompt": 0, "completion": 0},
     }
     assert seen["body"]["plugins"] == []
+    assert "chat_template_kwargs" not in seen["body"]
 
 
 def test_cloudflare_uses_compatible_endpoint_and_zero_cost(monkeypatch):
@@ -127,6 +128,7 @@ def test_cloudflare_uses_compatible_endpoint_and_zero_cost(monkeypatch):
     assert "provider" not in seen["body"] and "usage" not in seen["body"]
     assert "reasoning" not in seen["body"]
     assert seen["body"]["reasoning_effort"] == "low"
+    assert "chat_template_kwargs" not in seen["body"]
 
 
 def test_nonzero_reported_free_cost_is_preserved_as_a_billing_failure(monkeypatch):
