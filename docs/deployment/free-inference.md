@@ -100,6 +100,26 @@ rolling failure limit. Three consecutive technical failures pause the queue.
 Authentication failures, unverifiable usage and charges stop the queue
 immediately. Updating the worker leaves existing pauses in place.
 
+## Filter one-off topics
+
+Free models often return passing remarks as search phrases. A free run can attach
+a recording to an already published topic after the normal transcript check. Any
+other topic needs at least three transcript blocks that contain the phrase, and
+must not contain explicit wording. Candidate topics from earlier runs follow the
+same rule, so an old junk draft does not let the phrase back in. Paid runs are
+unchanged.
+
+The run's `metrics.filtered_topics` lists what was removed. The filter can drop a
+real name that is mentioned once or twice, and it keeps a misheard name that the
+transcript repeats. Review drafts before approving them.
+
+```sql
+SELECT video_id, metrics->'labels' AS kept, metrics->'filtered_topics' AS removed
+FROM archive_extraction_runs
+WHERE model_name = 'free-v1' AND status = 'completed'
+ORDER BY started_at DESC LIMIT 10;
+```
+
 ## Diagnose output limits
 
 Read `archive_free_requests.diagnostics` for each generation request. The

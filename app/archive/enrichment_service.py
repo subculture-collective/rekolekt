@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -13,7 +14,7 @@ from .enrichment_exporter import export_enrichment_input
 from .enrichment_preflight import enrichment_window_ms, validate_enrichment_input
 from .enrichment_queue import OWNER_LOCK
 from .enrichment_runner import EpisodeInput
-from .free_providers import FreeUnavailable
+from .free_providers import ROUTES, FreeUnavailable
 from .free_routing import FREE_MODEL, FreeRouter, chapter_routes, clear_windows, validate_free_config
 from .labeling.normalization import folded_term_spans, folded_terms, slugify_label
 from .labeling.quality import assess_label_quality
@@ -47,7 +48,7 @@ class EnrichmentRuntimeDependencies:
     create_run: Callable[..., str] = create_extraction_run
     finish_run: Callable[..., None] = finish_extraction_run
     generate_episode: Callable[[EpisodeInput, Any], OpenRouterEpisodeResult] | None = None
-    persist_candidates: Callable[..., dict[str, int]] | None = None
+    persist_candidates: Callable[..., dict[str, Any]] | None = None
 
 
 def validate_generated_candidates(episode: EpisodeInput, result: OpenRouterEpisodeResult, config: Any) -> None:
@@ -127,6 +128,19 @@ def validate_stored_candidates(db: Any, video_id: str, run_id: str, metrics: dic
 
 
 _LABEL_STOPWORDS = {"a", "an", "and", "for", "from", "in", "of", "on", "the", "to", "with"}
+
+
+# Free models copy passing remarks as search phrases. One or two mentions do not
+# make a new topic; attaching a recording to a published topic needs no minimum.
+FREE_NEW_TOPIC_MENTIONS = 3
+_EXPLICIT_TERM = re.compile(r"asshole|bitch|cocksuck|cunt|dicksuck|fuck|pussy|shit|slut|whore", re.IGNORECASE)
+
+
+def _unestablished_topic(label: str, existing: dict[str, Any] | None, mentions: int) -> bool:
+    """Return whether free-model output should not introduce or grow this topic."""
+    if existing is not None and existing["status"] != "candidate":
+        return False  # Published topics are established; refused ones are dropped later.
+    return mentions < FREE_NEW_TOPIC_MENTIONS or bool(_EXPLICIT_TERM.search(label))
 
 
 def _phrase_excerpt(value: str, phrase: list[str]) -> str | None:
@@ -232,7 +246,7 @@ def persist_enrichment_candidates(
     *,
     run_id: str,
     dependencies: EnrichmentPersistenceDependencies | None = None,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Replace automatic review candidates without touching curated chapters."""
     deps = dependencies or EnrichmentPersistenceDependencies()
     db.execute(
@@ -316,7 +330,7 @@ def persist_enrichment_candidates(
         )
         chapter_ids.append(chapter_id)
 
-    metrics = {
+    metrics: dict[str, Any] = {
         "chapters": len(result.candidate.chapters),
         "categories": 0,
         "labels": 0,
@@ -370,6 +384,8 @@ def persist_enrichment_candidates(
     subject_count = len(result.candidate.subjects)
     labels = [*result.candidate.subjects, *result.candidate.keywords]
     assigned_phrases: set[tuple[str, ...]] = set()
+    free_output = result.model in ROUTES.values()
+    filtered_topics: list[str] = []
     for index, label in enumerate(labels):
         slug = slugify_label(label)
         phrase = tuple(folded_terms(label))
@@ -391,6 +407,9 @@ def persist_enrichment_candidates(
         evidence = _grounded_label_evidence(label, episode, result)
         if not evidence:
             metrics["skipped_ungrounded_labels"] += 1
+            continue
+        if free_output and _unestablished_topic(label, deps.resolve_label(db, label), len(evidence)):
+            filtered_topics.append(label)
             continue
         label_id = _assignable_label_id(db, deps, label=label, kind="topic", run_id=run_id)
         if label_id is None or label_id in assigned_ids:
@@ -449,6 +468,9 @@ def persist_enrichment_candidates(
             )
             metrics["chapter_assignments"] += 1
             metrics["assignments"] += 1
+    if free_output:
+        # Keep the names so an editor can audit what the filter removed.
+        metrics["filtered_topics"] = filtered_topics
     return metrics
 
 
