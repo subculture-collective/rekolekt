@@ -153,6 +153,9 @@ def test_replacer_matches_whole_phrases_once():
     )
     assert replace("hasan abi and HasanAbi") == "HasanAbi and HasanAbi"
     assert Replacer([])("text") == "text"
+    # A longer phrase that does not match must not hide a shorter one, and quotes count as the first character.
+    quoted = Replacer([{"term": "A", "heard": ["'tis new day", "zoran"]}, {"term": "B", "heard": ["zoran mom donnie"]}])
+    assert quoted("(Zoran) zoran, mom donnie \u2019tis new day zorans") == "(A) B A zorans"
 
 
 @pytest.fixture

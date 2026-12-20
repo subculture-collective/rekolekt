@@ -18,6 +18,7 @@ from sqlalchemy import text
 from app.transcript_corrections import SOURCES, refresh_derived_text
 
 _GAP = re.compile(r"[\s,-]+")
+_TOKEN = re.compile(r"\w+|[^\w\s]")
 
 _SEGMENTS = {
     "whisper": "SELECT s.id, s.video_id, s.start_ms, s.end_ms, s.text, s.text_tsv FROM segments s",
@@ -47,16 +48,27 @@ class Replacer:
         ]
         pairs.sort(key=lambda pair: len(pair[0]), reverse=True)
         self.heard = [pair[0] for pair in pairs]
-        self._terms = [pair[1] for pair in pairs]
-        options = "|".join(
-            f"({_pattern(heard)})" if exact else f"((?i:{_pattern(heard)}))" for heard, _, exact in pairs
-        )
-        self._regex = re.compile(rf"(?<!\w)(?:{options})(?!\w)") if pairs else None
+        # Looking phrases up by their first word keeps hundreds of entries about as fast as one.
+        self._by_first: dict[str, list[tuple[re.Pattern[str], str]]] = {}
+        for heard, term, exact in pairs:
+            regex = re.compile(rf"(?<!\w){_pattern(heard)}(?!\w)", 0 if exact else re.IGNORECASE)
+            first = _TOKEN.search(_GAP.sub(" ", heard.replace("\u2019", "'")))
+            if first:
+                self._by_first.setdefault(first.group().lower(), []).append((regex, term))
 
     def __call__(self, value: str) -> str:
-        if not self._regex or not value:
+        if not self._by_first or not value:
             return value
-        return self._regex.sub(lambda match: self._terms[(match.lastindex or 1) - 1], value)
+        parts, end = [], 0
+        for token in _TOKEN.finditer(value):
+            if token.start() < end:
+                continue
+            for regex, term in self._by_first.get(token.group().replace("\u2019", "'").lower(), ()):
+                if match := regex.match(value, token.start()):
+                    parts += [value[end : match.start()], term]
+                    end = match.end()
+                    break
+        return "".join(parts) + value[end:]
 
 
 def is_searchable(db, heard: str) -> bool:
