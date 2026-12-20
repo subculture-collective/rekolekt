@@ -672,3 +672,29 @@ def test_flash_isolated_half_uses_two_measured_requests_and_no_archive_drafts(se
     ).one() == (2, 0, 0)
     assert db_session.scalar(text("SELECT count(*) FROM archive_video_chapters")) == 0
     assert db_session.scalar(text("SELECT count(*) FROM archive_label_assignments")) == 0
+
+
+def test_failed_cloudflare_requests_charge_reported_usage_not_the_reservation(setup, db_session, monkeypatch):
+    config, episode = setup
+    config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
+    _simulate(monkeypatch, iter(["valid", "valid", "exhausted"]))
+    _generate_configured_episode(episode, config)
+    exhausted = db_session.execute(
+        text("select units, reason from archive_free_requests where reason='output_exhausted'")
+    ).one()
+    # 100 prompt and 8,000 completion tokens, not the larger reserved upper bound.
+    assert exhausted.units == routing.units_for_tokens("glm-4.7-flash", 100, 8000)
+
+
+def test_cloudflare_capacity_refusal_charges_almost_nothing(setup, db_session, monkeypatch):
+    config, episode = setup
+    config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
+
+    def busy(request, *, timeout):
+        raise FreeUnavailable("free_provider_capacity", retry_seconds=3600, transient=True)
+
+    monkeypatch.setattr("app.archive.free_providers._read_json", busy)
+    with pytest.raises(RuntimeError):
+        _generate_configured_episode(episode, config)
+    row = db_session.execute(text("select units, reason from archive_free_requests")).one()
+    assert (row.units, row.reason) == (1, "free_provider_capacity")

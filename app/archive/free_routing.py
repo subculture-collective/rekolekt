@@ -120,8 +120,17 @@ def _finish(
     error: Exception | None = None,
 ) -> None:
     units = None
-    if result and result.prompt_tokens > 0 and result.completion_tokens > 0:
-        units = units_for_tokens(route, result.prompt_tokens, result.completion_tokens)
+    # Settle the reservation to what the provider reported using. A failed answer
+    # still used its tokens, but not the whole reserved upper bound.
+    usage = result or error
+    prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+    completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+    if prompt_tokens > 0 and completion_tokens > 0:
+        units = units_for_tokens(route, prompt_tokens, completion_tokens)
+    elif isinstance(error, FreeUnavailable) and error.reason == "free_provider_capacity" and route != "glm-5.3":
+        # Workers AI refused the request with 429 before running it. The column
+        # requires a positive value, so keep the smallest one.
+        units = 1
     delay = error.retry_seconds if isinstance(error, FreeUnavailable) else None
     reason = error.reason if isinstance(error, FreeUnavailable) else "validation_failed" if error else None
     details = getattr(error, "failure_details", {})
