@@ -302,8 +302,10 @@ class FreeRouter:
             )
         except Exception as exc:
             if request_id is not None:
-                exhausted = getattr(exc, "failure_details", {}).get("free_output") == "output_exhausted"
-                if exhausted:
+                rejected = getattr(exc, "failure_details", {}).get("free_output")
+                exhausted = rejected == "output_exhausted"
+                if rejected:
+                    # Retry a rejected window's halves on the same model.
                     self.route = route
                 _finish(
                     request_id,

@@ -380,7 +380,7 @@ def test_invalid_output_parks_one_recording_but_repeated_failures_pause_queue(se
             {"id": outcome["video_id"]},
         ).one() == ("parked", 1, "free_output_rejected")
         assert queue_status(db, "free-v1")["reason"] == ("consecutive_failures" if n == 3 else None)
-        assert len(calls) == n * (2 if invalid == "exhausted" else 1)
+        assert len(calls) == n * 2
     assert db.scalar(text("select count(*) from archive_video_chapters")) == 0
 
 
@@ -428,7 +428,7 @@ def test_free_provider_guard_stops_before_splitting_or_switching_routes(setup, d
 def test_charged_run_cannot_be_parked_by_claiming_a_free_output_error(setup, db_session, monkeypatch):
     config, episode = setup
     config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
-    _simulate(monkeypatch, iter(["malformed"]))
+    _simulate(monkeypatch, iter(["malformed", "malformed"]))
     discover_jobs(db_session, "free-v1")
     next_job(db_session, "free-v1")
     with pytest.raises(RuntimeError) as failure:
@@ -471,7 +471,7 @@ def test_four_hour_cloudflare_draft_with_mid_recording_split(setup, db_session, 
         ],
     )
     plan = _quota_estimate("glm-4.7-flash", [long_episode])
-    assert plan["requests"] == 16 and plan["max_requests_with_splits"] == 48
+    assert plan["requests"] == 16 and plan["max_requests_with_splits"] == 16 * 7
     calls = _simulate(monkeypatch, iter(["valid"] * 6 + ["exhausted"]))
     outcome = _cycle(db, config)
     assert outcome["status"] == "completed"
@@ -490,6 +490,72 @@ def test_four_hour_cloudflare_draft_with_mid_recording_split(setup, db_session, 
         == (0, duration, True)
     )
     assert db.scalar(text("select sum(units) from archive_free_requests")) <= config.ARCHIVE_FREE_CLOUDFLARE_NEURONS
+
+
+@pytest.mark.parametrize("rejected", ["exhausted", "malformed"])
+def test_rejected_window_splits_twice_before_failing(setup, db_session, monkeypatch, rejected):
+    config, episode = setup
+    config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
+    db_session.execute(text("DELETE FROM transcript_blocks WHERE video_id=:id"), {"id": episode.video_id})
+    db_session.execute(
+        text("""
+        INSERT INTO transcript_blocks(video_id,block_index,start_ms,end_ms,text,kind)
+        SELECT :id,i,i*60000,(i+1)*60000,'A union vote.','paragraph' FROM generate_series(0,99) i
+    """),
+        {"id": episode.video_id},
+    )
+    calls = _simulate(monkeypatch, iter([rejected] * 2))
+    outcome = _cycle(db_session, config)
+    assert outcome["status"] == "completed"
+    assert calls[:7] == [(0, 1500000), (0, 750000)] + [(0, 375000)] * 2 + [(6, 375000)] * 2 + [(12, 750000)]
+    assert outcome["metrics"]["split_window_count"] == 2
+
+
+def test_three_rejections_in_a_row_reject_the_recording(setup, db_session, monkeypatch):
+    config, episode = setup
+    config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
+    db_session.execute(text("DELETE FROM transcript_blocks WHERE video_id=:id"), {"id": episode.video_id})
+    db_session.execute(
+        text("""
+        INSERT INTO transcript_blocks(video_id,block_index,start_ms,end_ms,text,kind)
+        SELECT :id,i,i*60000,(i+1)*60000,'A union vote.','paragraph' FROM generate_series(0,99) i
+    """),
+        {"id": episode.video_id},
+    )
+    calls = _simulate(monkeypatch, iter(["malformed"] * 3))
+    assert _cycle(db_session, config)["status"] == "failed"
+    assert calls == [(0, 1500000), (0, 750000), (0, 375000)]
+
+
+def test_first_chapter_covers_a_late_start_but_order_is_still_checked(setup):
+    from app.archive.free_providers import OpenRouterResponseValidationError, _chapters
+
+    _, episode = setup
+
+    def answer(*chapters):
+        content = json.dumps(
+            {
+                "chapters": [
+                    {
+                        "start_ms": start,
+                        "title": "Union vote",
+                        "summary": "Members discuss the vote.",
+                        "evidence_block_indexes": [block],
+                    }
+                    for start, block in chapters
+                ]
+            }
+        )
+        return {
+            "provider": "test",
+            "usage": {"prompt_tokens": 10, "completion_tokens": 10},
+            "choices": [{"message": {"content": content}}],
+        }
+
+    late = _chapters(answer((400000, 0), (750000, 1)), episode, 1.0)
+    assert [chapter.start_ms for chapter in late.chapters] == [0, 750000]
+    with pytest.raises(OpenRouterResponseValidationError):
+        _chapters(answer((800000, 0), (750000, 1)), episode, 1.0)
 
 
 def test_single_block_at_output_limit_is_not_resent(setup, db_session, monkeypatch):
@@ -515,10 +581,8 @@ def test_flash_separate_stages_and_safe_usage(setup, db_session, monkeypatch):
     assert result["metrics"]["completion_tokens"] == 80
     assert result["metrics"]["chapters"] and result["metrics"]["assignments"]
     for i, body in enumerate(bodies):
-        if i % 2:
-            assert body["chat_template_kwargs"]["enable_thinking"] is False
-        else:
-            assert "chat_template_kwargs" not in body
+        assert body["chat_template_kwargs"]["enable_thinking"] is False
+        assert body["max_tokens"] == 1500
         fields = {"chapters"} if i % 2 == 0 else {"subjects", "keywords", "categories"}
         schema = body["response_format"]["json_schema"]["schema"]
         assert set(schema["required"]) == set(schema["properties"]) == fields
@@ -527,7 +591,7 @@ def test_flash_separate_stages_and_safe_usage(setup, db_session, monkeypatch):
         assert ("chapter_guidance" in prompt) == (not i % 2)
     diagnostics = db_session.scalars(text("SELECT diagnostics FROM archive_free_requests ORDER BY id")).all()
     assert [d["stage"] for d in diagnostics] == ["chapters", "labels"] * 4
-    assert [d.get("thinking_requested") for d in diagnostics] == [None, False] * 4
+    assert [d.get("thinking_requested") for d in diagnostics] == [False] * 8
     assert all(d["reasoning_tokens"] == 2 and d["finish_reason"] == "stop" for d in diagnostics)
     assert "secret scratch" not in str(diagnostics)
 
@@ -568,6 +632,8 @@ def test_flash_retry_retains_validated_work_and_drops_terminal_marker(setup, db_
 def test_flash_retry_only_failed_labels(setup, db_session, monkeypatch):
     config, episode = setup
     config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
+    # One block cannot be split, so the label failure ends the run.
+    monkeypatch.setattr("app.archive.openrouter_enrichment.retry_halves", lambda _: [])
     bodies = []
     calls = _simulate(monkeypatch, iter(["valid", "malformed"]), bodies)
     assert _cycle(db_session, config)["status"] == "failed"
@@ -613,7 +679,7 @@ def test_flash_safety_stop_on_label_pass_clears_drafts(setup, db_session, monkey
 def test_flash_parked_drafts_expire_without_resetting_ledger(setup, db_session, monkeypatch):
     config, _ = setup
     config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
-    _simulate(monkeypatch, iter(["valid", "malformed"]))
+    _simulate(monkeypatch, iter(["valid", "malformed", "malformed"]))
     assert _cycle(db_session, config)["status"] == "failed"
     assert db_session.scalar(text("SELECT count(result) FROM archive_free_requests")) == 1
     before = db_session.scalar(text("SELECT sum(units) FROM archive_free_requests"))
@@ -628,14 +694,14 @@ def test_flash_parked_drafts_expire_without_resetting_ledger(setup, db_session, 
 def test_changed_transcript_or_prompt_cannot_reuse_parked_chapters(setup, db_session, monkeypatch):
     config, episode = setup
     config.ARCHIVE_FREE_ROUTES = "glm-4.7-flash"
-    calls = _simulate(monkeypatch, iter(["valid", "malformed"]))
+    calls = _simulate(monkeypatch, iter(["valid", "malformed", "malformed"]))
     assert _cycle(db_session, config)["status"] == "failed"
     db_session.execute(
         text("UPDATE transcript_blocks SET text='A changed union vote.' WHERE video_id=:id AND block_index=0"),
         {"id": episode.video_id},
     )
     result = enrich_video_candidates(db_session, episode.video_id, config=config)
-    assert len(calls) == 10 and result["completion_tokens"] == 80
+    assert len(calls) == 11 and result["completion_tokens"] == 80
     assert db_session.scalar(text("select count(fingerprint) from archive_free_requests")) == 0
 
 

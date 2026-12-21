@@ -70,20 +70,23 @@ configured limit.
 On `glm-4.7-flash`, each window has two requests. The first produces only
 chapters with supporting block indexes. The second reads the original
 transcript to identify subjects, keywords and categories. It cannot rewrite the
-chapters. Only the label request sends `chat_template_kwargs.enable_thinking=false`.
+chapters. Both requests send `chat_template_kwargs.enable_thinking=false` and
+stop at 1,500 output tokens. With thinking on, chapter requests often spent the
+former 8,000-token limit without answering.
 The worker checks citations and transcript matches before saving
 drafts. Each stage reserves quota separately. Allow for two requests per
-window and up to six if a failed label request triggers a split. Other chapter
+window and up to 14 if every part has to be split twice. Other chapter
 models still use one combined request per window.
 
-If a verified zero-cost answer fails validation at the output limit, the worker
-tries two halves on the same model. It splits each original window at most once,
-and only when both halves contain fewer transcript blocks. Each request must
-reserve quota before sending. The failed request keeps its reservation. The
+If a verified zero-cost answer is cut off or fails validation, the worker tries
+two halves on the same model. It can split each half once more, and only when
+both parts contain fewer transcript blocks. Each request must reserve quota
+before sending. A failed request is charged the tokens it reported. The
 benchmark plan shows both the initial estimate and the maximum with splits.
 
 The queue tries chapter routes in order, excluding the dedicated review models.
 After the first successful window it stays on one model for the recording.
+If the transcript starts late, the first chapter is moved to the window's start.
 After a quota wait or an isolated output rejection, the worker can reuse
 validated chapters, complete windows and parent split decisions for seven days.
 Reuse requires the same recording, input, route and prompt. A parked recording

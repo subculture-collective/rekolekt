@@ -107,6 +107,8 @@ def _reservation_units(route: str, body: dict[str, Any]) -> int:
 
 FLASH = "glm-4.7-flash"
 FLASH_PROMPT = "flash-stages-v1"
+# Valid stages stay under 350 tokens. A runaway answer should not spend 8,000.
+FLASH_MAX_TOKENS = 1_500
 
 
 class ChapterPass(BaseModel):
@@ -128,6 +130,8 @@ def _stage_body(body: dict[str, Any], stage: str) -> None:
     spec["name"] = f"hasanara_{stage}"
     schema = spec["schema"]
     fields = schema["properties"]
+    body["chat_template_kwargs"] = {"enable_thinking": False}
+    body["max_tokens"] = FLASH_MAX_TOKENS
     if stage == "chapters":
         fields = {"chapters": fields["chapters"]}
         user.pop("category_taxonomy")
@@ -137,7 +141,6 @@ def _stage_body(body: dict[str, Any], stage: str) -> None:
 Start at 0. Start later chapters at the start_ms of their first block. Cite 1-3 supporting block indexes within each chapter.
 Use specific, safe titles and brief factual summaries. Omit profanity, quotations, sponsor copy and filler."""
     else:
-        body["chat_template_kwargs"] = {"enable_thinking": False}
         fields.pop("chapters")
         fields["subjects"]["maxItems"] = 6
         fields["keywords"]["maxItems"] = 8
@@ -314,10 +317,11 @@ def _chapters(payload: dict[str, Any], episode: EpisodeInput, elapsed: float) ->
             elapsed_seconds=elapsed,
         )
         starts = [chapter.start_ms for chapter in result.chapters]
+        # Speech can begin after the window does. Chapters still cover it from the start.
+        result.chapters[0].start_ms = 0
         blocks = {block.block_index: block for block in episode.blocks}
         if (
-            starts[0] != 0
-            or starts != sorted(set(starts))
+            starts != sorted(set(starts))
             or starts[-1] >= episode.duration_ms
             or any(i not in blocks for chapter in result.chapters for i in chapter.evidence_block_indexes)
             or _overlap_violations(result.chapters, episode.duration_ms, blocks)
@@ -353,7 +357,7 @@ def generate_free_window(
     body = _request_body(episode, route, stage)
     if diagnostics is not None:
         diagnostics.update(stage=stage, max_tokens=body["max_tokens"])
-        if stage == "labels":
+        if "chat_template_kwargs" in body:
             diagnostics["thinking_requested"] = body["chat_template_kwargs"]["enable_thinking"]
     payload, elapsed = generate_free_json(episode, route=route, config=config, reserve=reserve, body=body)
     if diagnostics is not None:
