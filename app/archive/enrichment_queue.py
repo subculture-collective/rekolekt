@@ -19,6 +19,10 @@ from .transcript_selection import CAPTION_SEGMENT_SQL
 # connection must retain this session lock across commits and HTTP requests.
 OWNER_LOCK = "hasanara-archive-enrichment-owner-v1"
 MAX_ATTEMPTS = 3
+# A free run that only waited for quota or capacity is not an attempt.
+NOT_DEFERRED_SQL = """
+    NOT (r.model_name='free-v1' AND coalesce(r.metrics ? 'deferred_seconds', false))
+"""
 
 # Exact local validation failures, never provider messages or arbitrary prefixes.
 # These still consume paid attempt budgets and must pass validation on retry.
@@ -97,7 +101,7 @@ def discover_jobs(db: Any, model: str, *, allow_caption_only: bool = False) -> i
                 SELECT count(*)::integer failures,max(r.finished_at) last_failure
                   FROM archive_extraction_runs r WHERE r.video_id=v.id
                   AND r.model_name=:model AND r.prompt_version=:prompt AND r.status='failed'
-                  AND NOT (r.model_name='free-v1' AND coalesce(r.metrics ? 'deferred_seconds', false))
+                  AND {NOT_DEFERRED_SQL}
               ) h
              WHERE NOT EXISTS (SELECT 1 FROM archive_enrichment_jobs j
                  WHERE j.video_id=v.id AND j.model=:model AND j.prompt=:prompt)
@@ -552,9 +556,10 @@ def requeue_run(db: Any, model: str, run_id: str) -> dict[str, Any]:
     if active:
         raise ValueError("active, completed, or exhausted queue work prevents requeue")
     attempts = db.execute(
-        text("""
-        SELECT count(*) FROM archive_extraction_runs WHERE video_id=:video_id
+        text(f"""
+        SELECT count(*) FROM archive_extraction_runs r WHERE video_id=:video_id
         AND model_name=:model AND prompt_version=:prompt AND status IN ('completed','failed')
+        AND {NOT_DEFERRED_SQL}
     """),
         values,
     ).scalar_one()
@@ -606,13 +611,13 @@ def requeue_run(db: Any, model: str, run_id: str) -> dict[str, Any]:
     )
     db.execute(text("DELETE FROM archive_video_chapters WHERE video_id=:video_id AND run_id=:run_id"), values)
     db.execute(
-        text("""
+        text(f"""
         INSERT INTO archive_enrichment_jobs(video_id,model,prompt,status,attempts,reason)
         SELECT :video_id,:model,:prompt,
                CASE WHEN count(*)>=:max_attempts THEN 'parked' ELSE 'retry' END,
                count(*)::integer,'explicit_technical_requeue'
-        FROM archive_extraction_runs WHERE video_id=:video_id AND model_name=:model
-          AND prompt_version=:prompt AND status IN ('completed','failed')
+        FROM archive_extraction_runs r WHERE video_id=:video_id AND model_name=:model
+          AND prompt_version=:prompt AND status IN ('completed','failed') AND {NOT_DEFERRED_SQL}
         ON CONFLICT (video_id,model,prompt) DO UPDATE
             SET status='retry',available_at=now(),reason='explicit_technical_requeue',updated_at=now()
             WHERE archive_enrichment_jobs.status IN ('pending','retry','parked')
