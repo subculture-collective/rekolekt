@@ -937,6 +937,10 @@ def _balanced_episode_windows(episode: EpisodeInput, max_window_ms: int) -> list
     return windows
 
 
+# A 30-minute free window can be retried as halves, then quarters.
+MAX_WINDOW_SPLITS = 2
+
+
 def retry_halves(window: EpisodeInput) -> list[tuple[int, EpisodeInput]]:
     """Split only if both requests will have less transcript evidence to process."""
     if window.duration_ms < 2 or len(window.blocks) < 2:
@@ -962,24 +966,24 @@ def generate_hierarchical_openrouter_enrichment(
         raise ValueError("max enrichment cost must be positive")
     windows = _balanced_episode_windows(episode, max_window_ms)
     window_results: list[tuple[int, OpenRouterEpisodeResult]] = []
-    pending = deque((offset, window, allow_splits) for offset, window in windows)
+    pending = deque((offset, window, MAX_WINDOW_SPLITS if allow_splits else 0) for offset, window in windows)
     usage: list[OpenRouterEpisodeResult | OpenRouterResponseValidationError] = []
     while pending:
-        offset_ms, window, can_split = pending.popleft()
+        offset_ms, window, splits_left = pending.popleft()
         try:
             window_result = generate_window(window)
         except Exception as exc:
-            # Retry only the affected free window, never its children. Flatten
-            # both halves into the ordinary episode-wide citation and seam pass.
+            # Retry only the affected free window. Flatten the halves into the
+            # ordinary episode-wide citation and seam pass.
             if (
-                can_split
+                splits_left
                 and isinstance(exc, OpenRouterResponseValidationError)
-                and exc.failure_details == {"free_output": "output_exhausted"}
+                and exc.failure_details in ({"free_output": "output_exhausted"}, {"free_output": "invalid_output"})
                 and exc.cost_usd == 0
                 and (halves := retry_halves(window))
             ):
                 usage.append(exc)
-                pending.extendleft((offset_ms + offset, part, False) for offset, part in reversed(halves))
+                pending.extendleft((offset_ms + offset, part, splits_left - 1) for offset, part in reversed(halves))
                 continue
             providers = [result.provider for _offset, result in window_results]
             failed_provider = getattr(exc, "provider", None)

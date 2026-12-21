@@ -21,6 +21,7 @@ from app.archive.free_providers import ROUTES, _request_body, _reservation_units
 from app.archive.free_routing import FreeRouter, window_key
 from app.archive.labeling.benchmark import GoldenSet, PredictionSet, evaluate_benchmark
 from app.archive.openrouter_enrichment import (
+    MAX_WINDOW_SPLITS,
     PROMPT_VERSION,
     OpenRouterEpisodeResult,
     OpenRouterResponseValidationError,
@@ -55,14 +56,19 @@ def _quota_estimate(route: str, episodes: list[EpisodeInput], *, allow_splits: b
     units = 0
     requests = 0
     extra_requests = extra_units = 0
+
+    def descendants(window: EpisodeInput, splits: int) -> list[EpisodeInput]:
+        halves = [half for _, half in retry_halves(window)] if splits else []
+        return halves + [part for half in halves for part in descendants(half, splits - 1)]
+
     for episode in episodes:
         for _offset, window in _balanced_episode_windows(episode, FREE_WINDOW_MS):
-            halves = retry_halves(window) if allow_splits else []
+            retries = descendants(window, MAX_WINDOW_SPLITS if allow_splits else 0)
             for stage in request_stages(route):
                 units += _reservation_units(route, _request_body(window, route, stage))
                 requests += 1
-                for _, half in halves:
-                    extra_units += _reservation_units(route, _request_body(half, route, stage))
+                for part in retries:
+                    extra_units += _reservation_units(route, _request_body(part, route, stage))
                     extra_requests += 1
     return {
         "provider": "openrouter" if route == "glm-5.3" else "cloudflare",
