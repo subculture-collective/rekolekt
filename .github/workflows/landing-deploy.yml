@@ -139,7 +139,7 @@ jobs:
           expected=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["html_sha256"])' "$d/accepted.json")
           [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
           curl --fail --silent --show-error --retry 4 --retry-all-errors \
-            --max-time 30 https://rekolekt.subcult.tv/ > "$d/live.html"
+            --max-time 30 https://rekolekt-origin.subcult.tv/ > "$d/live.html"
           actual=$(sha256sum "$d/live.html" | cut -d' ' -f1)
           test "$actual" = "$expected"
           printf 'Live HTML matches the image built from %s\n' "$DEPLOY_REVISION"
