@@ -26,7 +26,7 @@ rtk proxy docker build -t rekolekt-landing:review landing
 
 `social-preview.svg` is the source for `social-preview.png` (1200 × 630). Its text
 repeats the page headline, so edit both together. The SVG names only generic
-`sans-serif` and `monospace` families; the committed PNG was rendered on Kvant,
+`sans-serif` and `monospace` families; the committed PNG was rendered on the development host,
 where they resolve to Liberation Sans and BitstromWera Nerd Font
 (rsvg-convert 2.62.3). Another font setup gives different glyphs, so look at the
 PNG after rendering.
@@ -56,7 +56,7 @@ mark changes.
 Gitea's `Main verification` workflow builds the landing image after the full
 backend verification job passes. Pull requests build without deployment
 credentials. Pushes to `main` and manual dispatches of `main` deploy that same
-image to the existing Almaz `rekolekt-landing` service. Backend images, workers,
+image to the existing `rekolekt-landing` service on the production server. Backend images, workers,
 data and private-beta admission continue through their existing release paths.
 
 The image carries its full source revision and repository labels. CI streams it
@@ -81,7 +81,7 @@ procedure below remains available to the operator.
 Build the `landing/` Docker context with a revision-specific image tag. Set
 `REKOLEKT_LANDING_IMAGE` in the deployment directory and run `docker compose -f
 compose.yml up -d`. The service joins the existing `projects` network. Import
-`edge.Caddyfile` into the Almaz edge Caddy configuration, validate it, and reload.
+`edge.Caddyfile` into the production-server edge Caddy configuration, validate it, and reload.
 The existing wildcard Cloudflare tunnel routes the hostname to Caddy.
 
 Back up the edge Caddyfile before adding the import. Roll back an existing release
