@@ -545,6 +545,7 @@ def test_upgraded_and_fresh_schema_have_complete_user_fk_and_cleanup_inventory(a
         "saved_searches",
         "archive_chapter_feedback",
         "archive_label_feedback",
+        "archive_subject_connections",
         "archive_opinion_revisions",
         "video_speaker_people",
         "speaker_voice_references",

@@ -34,6 +34,7 @@ class LabelCandidate:
     confidence_score: float
     component_scores: dict[str, float] = field(default_factory=dict)
     evidence: tuple[dict[str, Any], ...] = ()
+    label_id: str | None = None
 
 
 __all__ = [

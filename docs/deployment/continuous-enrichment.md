@@ -103,7 +103,7 @@ local guardrail accounting, not additional provider charges.
 Existing `provider_failure` pauses are intentionally not reclassified or resumed
 on deployment. Diagnose and explicitly recover those under the procedure below.
 For the approved automatic-routing rollout, explicitly clear the historical
-Almaz `alibaba` override after image qualification; changing the code default
+production-server `alibaba` override after image qualification; changing the code default
 alone does not remove an existing environment pin. Verify the actual request
 omits `provider.only` and enables `allow_fallbacks`, while retaining the model,
 schema, privacy and cost constraints. Record bounded recovery before resuming.

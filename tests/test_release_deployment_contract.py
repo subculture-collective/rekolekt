@@ -180,7 +180,8 @@ def test_patched_runtime_dependency_pins_match_all_release_inputs() -> None:
         "Authlib==1.9.4",
         "python-dotenv==1.2.2",
         "requests==2.34.2",
-        "yt-dlp==2026.7.4",
+        "yt-dlp==2026.12.12",
+        "yt-dlp-ejs==0.9.0",
     }
     for dependency_file in ("requirements.txt", "requirements-api.txt", "constraints.txt"):
         pins = set((ROOT / dependency_file).read_text(encoding="utf-8").splitlines())
@@ -1353,7 +1354,7 @@ def test_release_workflow_contracts() -> None:
     assert "PyPDF2" not in dev_requirements
     images = job_section("images")
     release = job_section("release")
-    assert re.search(r"^    runs-on: switchyard-production$", images, flags=re.MULTILINE)
+    assert re.search(r"^    runs-on: almaz$", images, flags=re.MULTILINE)
     assert re.search(r"^    needs: verify$", images, flags=re.MULTILINE)
     for name, job in (("images", images),):
         strategy = re.search(
@@ -1940,3 +1941,29 @@ def test_channel_sync_preflight_accepts_urls_without_a_rules_file() -> None:
     preflight.validate_channel_sync_config(
         {"services": {"worker": {"environment": {"CHANNEL_SYNC_URLS": "https://youtube.com/@one/videos"}}}}
     )
+
+
+@pytest.mark.parametrize("unsafe", [None, "auto_approve", "paid_model", "no_routes"])
+def test_free_continuous_enrichment_contract(unsafe):
+    release = manifest()
+    rendered = {
+        "services": {
+            name: rendered_service(name, release["images"][role]) for name, role in release["services"].items()
+        }
+    }
+    queue = rendered["services"]["archive-enrichment-queue"]
+    queue.update(command=[*preflight.ENRICHMENT_QUEUE_COMMAND[:2], "--continuous"], restart="unless-stopped")
+    queue["environment"].update(
+        ARCHIVE_ENRICHMENT_ENABLED="true",
+        ARCHIVE_ENRICHMENT_PROVIDER="free",
+        ARCHIVE_ENRICHMENT_MODEL="free-v1" if unsafe != "paid_model" else "deepseek/deepseek-v4-pro",
+        ARCHIVE_ENRICHMENT_MAX_WINDOW_MINUTES="90",
+        ARCHIVE_ENRICHMENT_MAX_COST_USD_PER_VIDEO="1.00",
+        ARCHIVE_ENRICHMENT_AUTO_APPROVE="true" if unsafe == "auto_approve" else "false",
+        ARCHIVE_FREE_ROUTES="" if unsafe == "no_routes" else "glm-5.3",
+    )
+    if unsafe:
+        with pytest.raises(preflight.PreflightError, match="free enrichment"):
+            preflight.validate_rendered_services(rendered, set(release["services"]), release)
+    else:
+        preflight.validate_rendered_services(rendered, set(release["services"]), release)

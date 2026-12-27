@@ -18,8 +18,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from app.archive.enrichment_health import QueueGuardrailSnapshot, load_queue_guardrail_snapshot
+from app.archive.enrichment_preflight import enrichment_window_ms
 from app.archive.enrichment_queue import (
-    HANDLED_QUALITY_ERRORS,
+    ELIGIBLE_VIDEO_STATE_SQL,
     OWNER_LOCK,
     discover_jobs,
     finish_job,
@@ -31,6 +33,7 @@ from app.archive.enrichment_queue import (
     resume_queue,
 )
 from app.archive.enrichment_service import enrich_video_candidates
+from app.archive.free_routing import FREE_MODEL, validate_free_config
 from app.archive.openrouter_enrichment import PROMPT_VERSION
 from app.db import SessionLocal, engine
 from app.settings import settings
@@ -45,24 +48,6 @@ class QueueDependencies:
     select_requested_video: Callable[[Any, str, str, int, str], str | None] | None = None
 
 
-@dataclass(frozen=True)
-class QueueGuardrailSnapshot:
-    attempts_24h: int
-    recorded_cost_usd_24h: float
-    recent_finished: int
-    recent_failures: int
-    reserved_cost_usd_24h: float = 0.0
-
-    def as_dict(self) -> dict[str, int | float]:
-        return {
-            "attempts_24h": self.attempts_24h,
-            "recorded_cost_usd_24h": round(self.recorded_cost_usd_24h, 6),
-            "recent_finished": self.recent_finished,
-            "recent_failures": self.recent_failures,
-            "reserved_cost_usd_24h": round(self.reserved_cost_usd_24h, 6),
-        }
-
-
 def _uuid_argument(value: str) -> str:
     try:
         parsed = uuid.UUID(value)
@@ -71,74 +56,6 @@ def _uuid_argument(value: str) -> str:
     if str(parsed) != value.casefold():
         raise argparse.ArgumentTypeError("must be a canonical UUID")
     return str(parsed)
-
-
-def load_queue_guardrail_snapshot(
-    db: Any, model: str, failure_window: int, *, continuous: bool = False
-) -> QueueGuardrailSnapshot:
-    row = (
-        db.execute(
-            text("""
-            WITH attempts_24h AS (
-                SELECT status, metrics, started_at, error, video_id, prompt_version
-                FROM archive_extraction_runs
-                WHERE model_name = :model
-                  AND started_at >= now() - interval '24 hours'
-            ),
-            recent_finished AS (
-                SELECT status
-                FROM attempts_24h
-                WHERE status IN ('completed', 'failed')
-                  AND NOT ((:continuous AND status='failed' AND error=ANY(:quality_errors)
-                    AND EXISTS (SELECT 1 FROM archive_enrichment_jobs j
-                        WHERE j.video_id=attempts_24h.video_id AND j.model=:model
-                          AND j.prompt=attempts_24h.prompt_version AND j.attempts>0
-                          AND j.status IN ('retry','parked','running','completed'))) IS TRUE)
-                  AND started_at >= COALESCE((SELECT max(created_at) FROM archive_enrichment_recoveries
-                    WHERE model=:model AND prompt=:prompt),'-infinity'::timestamptz)
-                  AND NOT ((status='failed' AND error='enrichment window contains no transcript blocks'
-                    AND metrics->'input_preflight_reconciliation'->>'reason'='empty_balanced_window'
-                    AND metrics->'input_preflight_reconciliation'->>'version'='1'
-                    AND NOT (metrics ?| ARRAY['provider','cost_usd','prompt_tokens','completion_tokens'])) IS TRUE)
-                ORDER BY started_at DESC
-                LIMIT :failure_window
-            )
-            SELECT
-                (SELECT COUNT(*) FROM attempts_24h) AS attempts_24h,
-                (SELECT COALESCE(SUM(
-                    CASE
-                        WHEN jsonb_typeof(metrics -> 'cost_usd') = 'number'
-                        THEN (metrics ->> 'cost_usd')::numeric
-                        ELSE 0
-                    END
-                ), 0) FROM attempts_24h) AS recorded_cost_usd_24h,
-                (SELECT COALESCE(SUM(CASE
-                        WHEN jsonb_typeof(metrics -> 'cost_reservation_usd') = 'number'
-                        THEN (metrics ->> 'cost_reservation_usd')::numeric
-                        ELSE 0
-                    END
-                ), 0) FROM attempts_24h) AS reserved_cost_usd_24h,
-                (SELECT COUNT(*) FROM recent_finished) AS recent_finished,
-                (SELECT COUNT(*) FROM recent_finished WHERE status = 'failed') AS recent_failures
-        """),
-            {
-                "model": model,
-                "prompt": PROMPT_VERSION,
-                "failure_window": failure_window,
-                "continuous": continuous,
-                "quality_errors": list(HANDLED_QUALITY_ERRORS),
-            },
-        )
-        .mappings()
-        .one()
-    )
-    return QueueGuardrailSnapshot(
-        attempts_24h=int(row["attempts_24h"]),
-        recorded_cost_usd_24h=float(row["recorded_cost_usd_24h"]),
-        recent_finished=int(row["recent_finished"]),
-        recent_failures=int(row["recent_failures"]),
-        reserved_cost_usd_24h=float(row["reserved_cost_usd_24h"]),
-    )
 
 
 def evaluate_queue_guardrails(
@@ -162,12 +79,14 @@ def evaluate_queue_guardrails(
     return None
 
 
-def select_next_video(db: Any, model: str, prompt_version: str, failure_cooldown_seconds: int) -> str | None:
+def select_next_video(
+    db: Any, model: str, prompt_version: str, failure_cooldown_seconds: int, *, allow_caption_only: bool = False
+) -> str | None:
     selected = db.execute(
-        text("""
+        text(f"""
             SELECT CAST(v.id AS text)
             FROM videos AS v
-            WHERE v.state = 'completed'
+            WHERE {ELIGIBLE_VIDEO_STATE_SQL}
               AND COALESCE(v.duration_seconds, 0) > 0
               AND EXISTS (
                   SELECT 1 FROM transcript_blocks AS tb WHERE tb.video_id = v.id
@@ -207,6 +126,7 @@ def select_next_video(db: Any, model: str, prompt_version: str, failure_cooldown
             "model": model,
             "prompt": prompt_version,
             "failure_cooldown_seconds": failure_cooldown_seconds,
+            "allow_caption_only": allow_caption_only,
         },
     ).scalar_one_or_none()
     return str(selected) if selected is not None else None
@@ -218,14 +138,16 @@ def select_requested_video(
     prompt_version: str,
     failure_cooldown_seconds: int,
     video_id: str,
+    *,
+    allow_caption_only: bool = False,
 ) -> str | None:
     """Select one pristine, explicitly requested video without replacing prior review work."""
     selected = db.execute(
-        text("""
+        text(f"""
             SELECT CAST(v.id AS text)
             FROM videos AS v
             WHERE v.id = CAST(:video_id AS uuid)
-              AND v.state = 'completed'
+              AND {ELIGIBLE_VIDEO_STATE_SQL}
               AND COALESCE(v.duration_seconds, 0) > 0
               AND EXISTS (
                   SELECT 1 FROM transcript_blocks AS tb WHERE tb.video_id = v.id
@@ -261,6 +183,7 @@ def select_requested_video(
             "model": model,
             "prompt": prompt_version,
             "failure_cooldown_seconds": failure_cooldown_seconds,
+            "allow_caption_only": allow_caption_only,
         },
     ).scalar_one_or_none()
     return str(selected) if selected is not None else None
@@ -328,6 +251,21 @@ def run_queue_cycle(
         metrics = dependencies.enrich_video(db, video_id)
     except Exception as exc:
         failure_metrics = getattr(exc, "archive_enrichment_failure_metrics", None)
+        if model == FREE_MODEL and isinstance(failure_metrics, dict):
+            if failure_metrics.get("deferred_seconds"):
+                return {
+                    "status": "deferred",
+                    "video_id": video_id,
+                    "metrics": failure_metrics,
+                    "reason": failure_metrics["deferred_reason"],
+                }
+            if failure_metrics.get("stop_free_queue") or failure_metrics.get("provider_failure", {}).get("free_output"):
+                return {
+                    "status": "failed",
+                    "video_id": video_id,
+                    "metrics": failure_metrics,
+                    "reason": "provider_failure",
+                }
         if is_credit_exhaustion_error(exc):
             if dependencies.on_credit_exhausted is not None:
                 dependencies.on_credit_exhausted(db, video_id, model)
@@ -435,14 +373,19 @@ def _main(
             return 0
         finally:
             db.close()
+    allow_caption_only = getattr(config, "ARCHIVE_ENRICHMENT_ALLOW_CAPTION_ONLY", False)
+    if config.ARCHIVE_ENRICHMENT_ENABLED and getattr(config, "ARCHIVE_ENRICHMENT_PROVIDER", None) == "free":
+        validate_free_config(config)
+        if not (args.once or args.continuous):
+            parser.error("free inference requires --continuous or --once")
     deps = dependencies or QueueDependencies(
-        select_video=select_next_video,
-        enrich_video=enrich_video_candidates,
+        select_video=lambda *args: select_next_video(*args, allow_caption_only=allow_caption_only),
+        enrich_video=lambda db, video_id: enrich_video_candidates(db, video_id, config=config),
         on_credit_exhausted=mark_credit_exhausted_run,
         load_guardrail_snapshot=lambda db, model, window: load_queue_guardrail_snapshot(
             db, model, window, continuous=args.continuous
         ),
-        select_requested_video=select_requested_video,
+        select_requested_video=lambda *args: select_requested_video(*args, allow_caption_only=allow_caption_only),
     )
 
     stopping = False
@@ -455,6 +398,7 @@ def _main(
         signal.signal(signal.SIGTERM, request_stop)
         signal.signal(signal.SIGINT, request_stop)
 
+    result: dict[str, Any] | None
     while not stopping:
         if not config.ARCHIVE_ENRICHMENT_ENABLED:
             result = {"status": "disabled"}
@@ -463,7 +407,7 @@ def _main(
             try:
                 result = None
                 if args.continuous:
-                    discover_jobs(db, config.ARCHIVE_ENRICHMENT_MODEL)
+                    discover_jobs(db, config.ARCHIVE_ENRICHMENT_MODEL, allow_caption_only=allow_caption_only)
                 if deps.load_guardrail_snapshot is not None:
                     failure_window = int(getattr(config, "ARCHIVE_ENRICHMENT_QUEUE_FAILURE_WINDOW", 20))
                     snapshot = deps.load_guardrail_snapshot(db, config.ARCHIVE_ENRICHMENT_MODEL, failure_window)
@@ -480,7 +424,8 @@ def _main(
                     result = next_job(
                         db,
                         config.ARCHIVE_ENRICHMENT_MODEL,
-                        int(getattr(config, "ARCHIVE_ENRICHMENT_MAX_WINDOW_MINUTES", 90) * 60_000),
+                        enrichment_window_ms(config),
+                        allow_caption_only=allow_caption_only,
                     )
                     if result["status"] == "selected":
                         selected = str(result["video_id"])
@@ -518,6 +463,7 @@ def _main(
             return 0
 
         delay_by_status = {
+            "deferred": min(result.get("metrics", {}).get("deferred_seconds", 300), 300),
             "input_parked": float(getattr(config, "ARCHIVE_ENRICHMENT_QUEUE_SUCCESS_DELAY_SECONDS", 5)),
             "completed": float(getattr(config, "ARCHIVE_ENRICHMENT_QUEUE_SUCCESS_DELAY_SECONDS", 5)),
             "failed": float(getattr(config, "ARCHIVE_ENRICHMENT_QUEUE_FAILURE_DELAY_SECONDS", 30)),

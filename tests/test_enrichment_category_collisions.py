@@ -216,6 +216,30 @@ def test_explicit_requeue_respects_durable_attempts(db_session, persisted_collis
         assert tuple(row) == (1, "retry", True)
 
 
+@pytest.mark.parametrize("rejections", [1, 3])
+def test_requeue_does_not_count_quota_waits_as_attempts(db_session, persisted_collision, rejections):
+    video_id, first_run, _metrics = persisted_collision
+    finish_extraction_run(db_session, first_run, "completed", {})
+    # Rejected free runs leave no drafts behind.
+    for table in ("archive_label_assignments", "archive_video_chapters"):
+        db_session.execute(text(f"DELETE FROM {table} WHERE video_id=:video"), {"video": video_id})
+    for metrics in [{"deferred_seconds": 3600}] * 3 + [{"provider_failure": {"free_output": "x"}}] * rejections:
+        run_id = create_extraction_run(
+            db_session, "video", "premium", video_id=video_id, model_name="free-v1", prompt_version=PROMPT_VERSION
+        )
+        finish_extraction_run(db_session, run_id, "failed", metrics)
+    if rejections == 3:
+        with pytest.raises(ValueError, match="allowance is exhausted"):
+            requeue_run(db_session, "free-v1", run_id)
+        return
+    requeue_run(db_session, "free-v1", run_id)
+    row = db_session.execute(
+        text("SELECT attempts,status FROM archive_enrichment_jobs WHERE video_id=:video AND model='free-v1'"),
+        {"video": video_id},
+    ).one()
+    assert tuple(row) == (1, "retry")
+
+
 @pytest.mark.parametrize(
     "mutation",
     [

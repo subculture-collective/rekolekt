@@ -94,6 +94,32 @@ def test_approval_uses_category_assignment_provenance_without_retyping_shared_la
     assert db.execute(text("SELECT to_jsonb(l) FROM archive_labels l WHERE id=:label"), ids).scalar_one() == before
 
 
+def test_run_approval_holds_grounded_chapter_assignments_for_editorial_review(cohort):
+    db, make = cohort
+    ids = make()
+    chapter_assignment = db.execute(
+        text("""
+            INSERT INTO archive_label_assignments
+                (video_id,label_id,run_id,chapter_id,source,status,publish_tier,unit_type,assignment_key,start_ms,end_ms)
+            SELECT :video,:label,:run,c.id,'llm','candidate','bronze','chapter',gen_random_uuid()::text,15000,30000
+            FROM archive_video_chapters c WHERE c.run_id=:run AND c.chapter_index=0 RETURNING id
+        """),
+        ids,
+    ).scalar_one()
+    db.execute(
+        text("UPDATE archive_extraction_runs SET metrics=metrics || jsonb_build_object('assignments',2) WHERE id=:run"),
+        ids,
+    )
+    result = approve_run(db, ids["run"])
+    assert result["held_for_review_assignments"] == 1
+    assert (
+        db.execute(
+            text("SELECT status FROM archive_label_assignments WHERE id=:id"), {"id": chapter_assignment}
+        ).scalar_one()
+        == "candidate"
+    )
+
+
 @pytest.mark.parametrize("defect", ["empty_evidence", "wrong_extractor", "missing_score", "wrong_score", "wrong_count"])
 def test_approval_requires_matching_category_provenance_even_for_category_kind(cohort, defect):
     db, make = cohort

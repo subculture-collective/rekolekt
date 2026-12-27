@@ -9,6 +9,7 @@ from email.utils import format_datetime
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import text
 
+from ..archive.stream_start import content_start_ms, trim_chapters
 from ..crud import VIDEO_EFFECTIVE_AT_SQL
 from ..db import get_db
 from ..settings import settings
@@ -38,7 +39,7 @@ def _published_chapters(db, video_id) -> list[dict]:
         """),
         {"video_id": str(video_id)},
     ).mappings()
-    return [dict(row) for row in rows]
+    return trim_chapters([dict(row) for row in rows], content_start_ms(db, video_id))
 
 
 @router.get(

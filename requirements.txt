@@ -8,7 +8,8 @@ psycopg[binary]==3.2.10
 alembic==1.17.0
 
 # YouTube and media processing
-yt-dlp==2026.7.4
+yt-dlp==2026.12.12
+yt-dlp-ejs==0.9.0
 
 # Whisper transcription backends
 faster-whisper==1.2.0

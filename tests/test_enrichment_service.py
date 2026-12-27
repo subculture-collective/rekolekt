@@ -271,13 +271,22 @@ def test_persist_enrichment_writes_review_candidates_with_grounded_labels():
     assert all(label["status"] == "candidate" and label["publish_tier"] == "bronze" for label in labels)
     assert all(item["status"] == "candidate" and item["source"] == "llm" for item in assignments)
     assert all(item["evidence"] for item in assignments)
+    chapter_assignments = [item for item in assignments if item["unit_type"] == "chapter"]
+    assert len(chapter_assignments) == 2
+    assert {item["label_id"] for item in chapter_assignments} == {"label-2", "label-3"}
+    assert all(item["chapter_id"] for item in chapter_assignments)
+    assert [(item["start_ms"], item["end_ms"]) for item in chapter_assignments] == [
+        (0, 600_000),
+        (600_000, 1_200_000),
+    ]
     category = next(label for label in labels if label["kind"] == "category")
     assert category["status"] == "candidate" and category["publish_tier"] == "bronze"
     assert metrics == {
         "chapters": 2,
         "categories": 1,
         "labels": 5,
-        "assignments": 5,
+        "assignments": 7,
+        "chapter_assignments": 2,
         "skipped_ungrounded_labels": 1,
         "skipped_duplicate_labels": 0,
         "skipped_refused_labels": 0,
@@ -554,6 +563,71 @@ def test_persist_enrichment_publishes_grounded_topics_drops_noise_and_holds_junk
     assert metrics["held_for_review_labels"] == 1
 
 
+@pytest.mark.parametrize("free", [True, False])
+def test_free_output_only_creates_topics_with_repeated_mentions(free):
+    from app.archive.free_providers import ROUTES
+
+    # Block counts: three for the sustained and explicit phrases, two for "soda flop".
+    texts = [
+        "Cuban coast guard fired. Dicksuck Mountain. Mark Carney spoke. A soda flop. Secret files.",
+        "The Cuban coast guard again. Dicksuck Mountain. The soda flop. Old candidate.",
+        "Cuban coast guard statement. Dicksuck Mountain.",
+    ]
+    episode = EpisodeInput(
+        video_id="video-1",
+        duration_ms=1_800_000,
+        blocks=[
+            {"block_index": i, "start_ms": i * 600_000, "end_ms": (i + 1) * 600_000, "text": value}
+            for i, value in enumerate(texts)
+        ],
+    )
+    chapters = [
+        {"start_ms": 0, "title": "Opening segment", "summary": "Opening discussion.", "evidence_block_indexes": [0]},
+    ]
+    subjects = ["Cuban coast guard", "Mark Carney", "Old candidate"]
+    keywords = ["soda flop", "Dicksuck Mountain", "Secret files"]
+    result = _grounding_result(episode, chapters)
+    result = result.model_copy(
+        update={
+            "model": ROUTES["glm-4.7-flash"] if free else "deepseek/deepseek-v4-pro",
+            "candidate": result.candidate.model_copy(update={"subjects": subjects, "keywords": keywords}),
+        }
+    )
+    existing = {
+        "Mark Carney": {"id": "Mark Carney", "slug": "mark-carney", "status": "published", "source": "automatic"},
+        "Old candidate": {"id": "Old candidate", "slug": "old-candidate", "status": "candidate", "source": "automatic"},
+        "Secret files": {"id": "Secret files", "slug": "secret-files", "status": "hidden", "source": "automatic"},
+    }
+    assignments = []
+    upserted = []
+
+    def upsert_label(_db, **kwargs):
+        upserted.append(kwargs["label"])
+        return kwargs["label"]
+
+    metrics = persist_enrichment_candidates(
+        _Db(),
+        episode,
+        result,
+        run_id="run-1",
+        dependencies=EnrichmentPersistenceDependencies(
+            upsert_label=upsert_label,
+            insert_assignment=lambda _db, **kwargs: assignments.append(kwargs),
+            resolve_label=lambda _db, label: existing.get(label),
+        ),
+    )
+    stored = {item["label_id"] for item in assignments}
+    assert metrics["skipped_refused_labels"] == 1
+    if free:
+        # One mention is enough for a published topic; a filtered label is never created.
+        assert stored == set(upserted) == {"Cuban coast guard", "Mark Carney"}
+        assert metrics["filtered_topics"] == ["Old candidate", "soda flop", "Dicksuck Mountain"]
+        assert metrics["labels"] == 2
+    else:
+        assert stored == {*subjects, "soda flop", "Dicksuck Mountain"}
+        assert "filtered_topics" not in metrics
+
+
 def _grounding_result(episode, chapters):
     return OpenRouterEpisodeResult(
         video_id=episode.video_id,
@@ -576,6 +650,7 @@ def _grounding_result(episode, chapters):
         ("Trump's tariffs", True),
         ("Israel-Gaza war", True),
         ("tenant unions", True),
+        ("Trump imports hit", False),
         ("money", False),
         ("ceasefire", True),
         ("unsupported invention", False),
@@ -598,7 +673,8 @@ def test_label_grounding_normalizes_text_and_searches_all_blocks(label, grounded
                 "block_index": 1,
                 "start_ms": 600_000,
                 "end_ms": 1_200_000,
-                "text": "Trump tariffs hit imports; the tenant union met again.",
+                "text": ("unrelated transcript filler " * 50)
+                + "Trump tariffs hit imports; the tenant union met again.",
             },
             {
                 "block_index": 2,
@@ -614,6 +690,9 @@ def test_label_grounding_normalizes_text_and_searches_all_blocks(label, grounded
     ]
     evidence = _grounded_label_evidence(label, episode, _grounding_result(episode, chapters))
     assert bool(evidence) is grounded
+    if label == "Trump's tariffs":
+        assert "Trump tariffs" in evidence[0]["text"]
+        assert len(evidence[0]["text"]) <= 500
 
 
 def test_coverage_gate_accepts_contiguous_chapters_without_a_seam_start():

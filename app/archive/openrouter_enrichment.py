@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -150,6 +150,8 @@ class EpisodeEnrichmentCandidate(BaseModel):
 
 
 class OpenRouterResponseValidationError(ValueError):
+    free_request_id: int | None = None
+
     def __init__(
         self,
         message: str,
@@ -250,6 +252,7 @@ class OpenRouterEpisodeResult(BaseModel):
     short_chapters_merged: int = 0
     seam_chapters_merged: int = 0
     window_count: int = 1
+    split_window_count: int = 0
 
     def prediction(self, duration_ms: int) -> EpisodePrediction:
         chapters: list[PredictedChapter] = []
@@ -530,6 +533,7 @@ def _parse_response(
     model: str,
     elapsed: float,
     defer_category_sustained_validation: bool = False,
+    prior_chapters: list[EpisodeChapterCandidate] | None = None,
 ) -> OpenRouterEpisodeResult:
     raw_usage = payload.get("usage")
     usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
@@ -582,6 +586,10 @@ def _parse_response(
         raw_candidate = json.loads(content)
     except json.JSONDecodeError as exc:
         raise invalid("OpenRouter response was not JSON") from exc
+    if prior_chapters is not None:
+        if not isinstance(raw_candidate, dict) or set(raw_candidate) != {"subjects", "keywords", "categories"}:
+            raise invalid("invalid label output")
+        raw_candidate["chapters"] = [c.model_dump() for c in prior_chapters]
     first_boundary_normalized = False
     summaries_truncated = 0
     label_values_trimmed = 0
@@ -929,22 +937,54 @@ def _balanced_episode_windows(episode: EpisodeInput, max_window_ms: int) -> list
     return windows
 
 
+# A 30-minute free window can be retried as halves, then quarters.
+MAX_WINDOW_SPLITS = 2
+
+
+def retry_halves(window: EpisodeInput) -> list[tuple[int, EpisodeInput]]:
+    """Split only if both requests will have less transcript evidence to process."""
+    if window.duration_ms < 2 or len(window.blocks) < 2:
+        return []
+    try:
+        halves = _balanced_episode_windows(window, (window.duration_ms + 1) // 2)
+    except ValueError:
+        # A gap may leave one half without any transcript blocks.
+        return []
+    return halves if all(len(part.blocks) < len(window.blocks) for _, part in halves) else []
+
+
 def generate_hierarchical_openrouter_enrichment(
     episode: EpisodeInput,
     *,
     generate_window: Callable[[EpisodeInput], OpenRouterEpisodeResult],
     max_window_ms: int = 90 * 60 * 1000,
     max_cost_usd: float | None = None,
+    allow_splits: bool = True,
 ) -> OpenRouterEpisodeResult:
     """Generate bounded window outlines and merge them into one complete candidate."""
     if max_cost_usd is not None and max_cost_usd <= 0:
         raise ValueError("max enrichment cost must be positive")
     windows = _balanced_episode_windows(episode, max_window_ms)
     window_results: list[tuple[int, OpenRouterEpisodeResult]] = []
-    for index, (offset_ms, window) in enumerate(windows):
+    pending = deque((offset, window, MAX_WINDOW_SPLITS if allow_splits else 0) for offset, window in windows)
+    usage: list[OpenRouterEpisodeResult | OpenRouterResponseValidationError] = []
+    while pending:
+        offset_ms, window, splits_left = pending.popleft()
         try:
             window_result = generate_window(window)
         except Exception as exc:
+            # Retry only the affected free window. Flatten the halves into the
+            # ordinary episode-wide citation and seam pass.
+            if (
+                splits_left
+                and isinstance(exc, OpenRouterResponseValidationError)
+                and exc.failure_details in ({"free_output": "output_exhausted"}, {"free_output": "invalid_output"})
+                and exc.cost_usd == 0
+                and (halves := retry_halves(window))
+            ):
+                usage.append(exc)
+                pending.extendleft((offset_ms + offset, part, splits_left - 1) for offset, part in reversed(halves))
+                continue
             providers = [result.provider for _offset, result in window_results]
             failed_provider = getattr(exc, "provider", None)
             if failed_provider:
@@ -952,34 +992,33 @@ def generate_hierarchical_openrouter_enrichment(
             failure = OpenRouterHierarchicalGenerationError(
                 str(exc),
                 provider=", ".join(dict.fromkeys(providers)),
-                prompt_tokens=sum(result.prompt_tokens for _offset, result in window_results)
-                + int(getattr(exc, "prompt_tokens", 0) or 0),
-                completion_tokens=sum(result.completion_tokens for _offset, result in window_results)
+                prompt_tokens=sum(item.prompt_tokens for item in usage) + int(getattr(exc, "prompt_tokens", 0) or 0),
+                completion_tokens=sum(item.completion_tokens for item in usage)
                 + int(getattr(exc, "completion_tokens", 0) or 0),
-                cost_usd=sum(result.cost_usd for _offset, result in window_results)
-                + float(getattr(exc, "cost_usd", 0.0) or 0.0),
-                elapsed_seconds=sum(result.elapsed_seconds for _offset, result in window_results)
+                cost_usd=sum(item.cost_usd for item in usage) + float(getattr(exc, "cost_usd", 0.0) or 0.0),
+                elapsed_seconds=sum(item.elapsed_seconds for item in usage)
                 + float(getattr(exc, "elapsed_seconds", 0.0) or 0.0),
                 window_count=len(window_results),
-                attempted_window_count=index + 1,
+                attempted_window_count=len(usage) + 1,
             )
             failure.failure_details = getattr(exc, "failure_details", {})
             raise failure from exc
+        usage.append(window_result)
         window_results.append((offset_ms, window_result))
-        cumulative_cost = sum(result.cost_usd for _offset, result in window_results)
+        cumulative_cost = sum(item.cost_usd for item in usage)
         if max_cost_usd is not None and (
-            cumulative_cost > max_cost_usd or (cumulative_cost >= max_cost_usd and index + 1 < len(windows))
+            cumulative_cost > max_cost_usd or (cumulative_cost >= max_cost_usd and pending)
         ):
             providers = list(dict.fromkeys(result.provider for _offset, result in window_results))
             raise OpenRouterBudgetExceededError(
                 provider=", ".join(providers),
-                prompt_tokens=sum(result.prompt_tokens for _offset, result in window_results),
-                completion_tokens=sum(result.completion_tokens for _offset, result in window_results),
+                prompt_tokens=sum(item.prompt_tokens for item in usage),
+                completion_tokens=sum(item.completion_tokens for item in usage),
                 cost_usd=cumulative_cost,
-                elapsed_seconds=sum(result.elapsed_seconds for _offset, result in window_results),
+                elapsed_seconds=sum(item.elapsed_seconds for item in usage),
                 max_cost_usd=max_cost_usd,
                 window_count=len(window_results),
-                attempted_window_count=index + 1,
+                attempted_window_count=len(usage),
             )
 
     models = {result.model for _offset, result in window_results}
@@ -1039,10 +1078,10 @@ def generate_hierarchical_openrouter_enrichment(
         provider=", ".join(providers),
         prompt_version=first_result.prompt_version,
         candidate=candidate,
-        prompt_tokens=sum(result.prompt_tokens for _offset, result in window_results),
-        completion_tokens=sum(result.completion_tokens for _offset, result in window_results),
-        cost_usd=sum(result.cost_usd for _offset, result in window_results),
-        elapsed_seconds=sum(result.elapsed_seconds for _offset, result in window_results),
+        prompt_tokens=sum(item.prompt_tokens for item in usage),
+        completion_tokens=sum(item.completion_tokens for item in usage),
+        cost_usd=sum(item.cost_usd for item in usage),
+        elapsed_seconds=sum(item.elapsed_seconds for item in usage),
         first_boundary_normalized=any(result.first_boundary_normalized for _offset, result in window_results),
         summaries_truncated=sum(result.summaries_truncated for _offset, result in window_results),
         label_values_trimmed=sum(result.label_values_trimmed for _offset, result in window_results),
@@ -1060,7 +1099,9 @@ def generate_hierarchical_openrouter_enrichment(
         short_chapters_merged=short_chapters_merged
         + sum(result.short_chapters_merged for _offset, result in window_results),
         seam_chapters_merged=seam_chapters_merged,
-        window_count=len(window_results),
+        # Coverage is checked against the original balanced windows.
+        window_count=len(windows),
+        split_window_count=len(window_results) - len(windows),
     )
 
 

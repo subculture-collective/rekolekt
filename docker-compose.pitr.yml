@@ -22,7 +22,8 @@ services:
             - -c
             - archive_mode=on
             - -c
-            - archive_command=wal-g wal-push '%p'
+            # Without a limit, one hung upload blocks every later segment.
+            - archive_command=timeout -k 10 300 wal-g wal-push '%p'
             - -c
             - archive_timeout=300s
             - -c
