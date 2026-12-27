@@ -257,13 +257,13 @@ async def check_worker() -> Dict[str, Any]:
     try:
         with engine.connect() as conn:
             # Check for pending jobs
-            pending_count = conn.execute(
+            pending_count: int = conn.execute(
                 text(f"SELECT COUNT(*) {pending_video_eligibility_sql()}"),
                 {"pending_state": VideoState.PENDING.value},
             ).scalar_one()
 
             # Check for stuck jobs (in progress states for too long)
-            stuck_count = conn.execute(
+            stuck_count: int = conn.execute(
                 text("""
                     SELECT COUNT(*) FROM videos
                     WHERE state IN ('downloading', 'transcoding', 'transcribing', 'diarizing', 'persisting')
@@ -280,12 +280,13 @@ async def check_worker() -> Dict[str, Any]:
                     LIMIT 1
                 """)).fetchone()
 
-            result = {
+            result: Dict[str, Any] = {
                 "jobs_pending": pending_count,
                 "jobs_stuck": stuck_count,
             }
 
             if heartbeat_result:
+                last_seen: Any
                 worker_id, last_seen, metrics = heartbeat_result
                 seconds_since = (datetime.now(timezone.utc) - last_seen).total_seconds()
 

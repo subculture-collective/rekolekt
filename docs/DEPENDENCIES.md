@@ -6,6 +6,15 @@ Python production dependencies are split between `requirements-api.txt` and `req
 
 Python 3.11 is required. `make verify` runs pip-audit. Stripe is not a code dependency: voluntary support redirects to a validated Stripe-hosted Payment Link, while billing remains disabled.
 
+## Speech runtime packages are updated by hand
+
+Mirror CI runs on a CPU and does not transcribe audio, so it cannot show that a
+speech update works. Packages that only Whisper, faster-whisper or pyannote
+install therefore keep their pins, and `.github/dependabot.yml` skips their
+minor and patch updates. Security updates for the packages listed there by
+update type still arrive as pull requests. Update the group together with the CPU,
+CUDA and ROCm images, and transcribe a real recording before merging.
+
 ## October 26, 2026 audit refresh
 
 Hosted job 31005 passed 1,921 tests with 84% coverage, then reported 17 advisory

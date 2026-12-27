@@ -47,9 +47,9 @@ try:
     from authlib.integrations.starlette_client import OAuth
     from authlib.oauth2.rfc6749.errors import OAuth2Error
 except Exception:
-    OAuth = None
-    AuthlibBaseError = None
-    OAuth2Error = None
+    OAuth = None  # type: ignore[assignment,misc]
+    AuthlibBaseError = None  # type: ignore[assignment,misc]
+    OAuth2Error = None  # type: ignore[assignment,misc]
 
 router = APIRouter(prefix="", tags=["Auth"])
 
@@ -73,7 +73,7 @@ class CsrfTokenResponse(BaseModel):
 
 
 def _new_oauth():
-    if not OAuth:
+    if OAuth is None:
         return None
     oauth = OAuth()
     register_provider(oauth, get_provider("twitch"))
@@ -85,7 +85,7 @@ def _hash_oauth_value(value: str) -> str:
 
 
 async def _start_oauth_login(request: Request, db, provider_name: str, *, intent: str = "login", link_user_id=None):
-    if not OAuth:
+    if OAuth is None:
         raise ExternalServiceError("OAuth", "Authentication library not installed")
     provider = get_provider(provider_name)
     if not provider.enabled:
@@ -322,7 +322,7 @@ async def auth_login_twitch(request: Request, db=Depends(get_db)):
 
 
 async def _oauth_callback(request: Request, db, provider_name: str):
-    if not OAuth:
+    if OAuth is None:
         raise ExternalServiceError("OAuth", "Authentication library not installed")
     provider = get_provider(provider_name)
     if not provider.enabled:
