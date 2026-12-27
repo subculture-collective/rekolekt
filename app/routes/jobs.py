@@ -423,6 +423,14 @@ def cancel_job(job_id: uuid.UUID, db=Depends(get_db), user=Depends(get_user_requ
     return _row_to_status(row)
 
 
+def _requeue_failed_videos(db, job_id: uuid.UUID) -> None:
+    """Without this the worker sees only failed videos and fails the job again."""
+    db.execute(
+        text("UPDATE videos SET state='pending', error=NULL, updated_at=now() WHERE job_id=:id AND state='failed'"),
+        {"id": job_id},
+    )
+
+
 @router.post("/jobs/{job_id}/retry", response_model=JobStatus)
 def retry_job(job_id: uuid.UUID, db=Depends(get_db), user=Depends(get_user_required)):
     row = (
@@ -442,6 +450,7 @@ def retry_job(job_id: uuid.UUID, db=Depends(get_db), user=Depends(get_user_requi
     )
     if not row:
         raise JobNotFoundError(str(job_id))
+    _requeue_failed_videos(db, job_id)
     db.commit()
     return _row_to_status(row)
 
@@ -478,6 +487,8 @@ def _admin_reset_job(job_id: uuid.UUID, db, *, quarantine: bool):
     )
     if not row:
         raise JobNotFoundError(str(job_id))
+    if not quarantine:
+        _requeue_failed_videos(db, job_id)
     db.commit()
     return _row_to_status(row)
 

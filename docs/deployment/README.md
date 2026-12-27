@@ -7,7 +7,7 @@
 | Local | Compose PostgreSQL/Redis/OpenSearch | focused tests or `make verify` | localhost |
 | Test | isolated Compose project and volumes | full `make verify` | none |
 | Staging | production-shaped API/worker images | smoke, migration, restore, lag and lease checks | restricted HTTPS |
-| Production | independent API/worker images; persistent Almaz mounts | release checklist and monitoring | public HTTPS |
+| Production | independent API/worker images; persistent production-server mounts | release checklist and monitoring | public HTTPS |
 
 Private-beta deployment is governed by the fail-closed [private-beta runbook](private-beta.md) and its evidence packet. It requires external invite-only ingress proof, a separate staging restore rehearsal, immutable image digests, and explicit operator decisions.
 

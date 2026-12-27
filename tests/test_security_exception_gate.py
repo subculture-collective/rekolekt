@@ -17,8 +17,21 @@ def temporary_exception(monkeypatch):
     )
 
 
-def test_no_expired_ml_suppressions_remain():
-    assert check_security_exceptions.EXCEPTIONS == ()
+def test_only_the_recorded_exception_is_active():
+    assert check_security_exceptions.EXCEPTIONS == (
+        SecurityException("GHSA-rr9w-vmjp-9cg9", date(2027, 1, 16), "PIL.ImageMath"),
+    )
+
+
+def test_pillow_exception_forbids_every_imagemath_call(tmp_path: Path) -> None:
+    (tmp_path / "from_package.py").write_text("from PIL import ImageMath\nImageMath.lambda_eval(None)\n")
+    (tmp_path / "from_module.py").write_text("from PIL.ImageMath import unsafe_eval\nunsafe_eval('a % b')\n")
+    (tmp_path / "safe.py").write_text("from PIL import Image\nImage.new('RGB', (1, 1))\n")
+
+    findings = reachable_calls((tmp_path,))
+
+    assert len(findings) == 2
+    assert all("PIL.ImageMath." in finding for finding in findings)
 
 
 def test_local_verify_stops_when_exception_validation_fails(tmp_path: Path) -> None:

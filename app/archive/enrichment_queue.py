@@ -11,13 +11,18 @@ from typing import Any
 
 from sqlalchemy import text
 
-from .enrichment_preflight import IneligibleEnrichmentInputError, preflight_video
+from .enrichment_preflight import FREE_WINDOW_MS, IneligibleEnrichmentInputError, preflight_video
 from .openrouter_enrichment import PROMPT_VERSION
+from .transcript_selection import CAPTION_SEGMENT_SQL
 
 # A single owner across prompts/models and one-shot CLI invocations. A dedicated
 # connection must retain this session lock across commits and HTTP requests.
 OWNER_LOCK = "hasanara-archive-enrichment-owner-v1"
 MAX_ATTEMPTS = 3
+# A free run that only waited for quota or capacity is not an attempt.
+NOT_DEFERRED_SQL = """
+    NOT (r.model_name='free-v1' AND coalesce(r.metrics ? 'deferred_seconds', false))
+"""
 
 # Exact local validation failures, never provider messages or arbitrary prefixes.
 # These still consume paid attempt budgets and must pass validation on retry.
@@ -28,14 +33,20 @@ HANDLED_QUALITY_ERRORS = (
     "Published chapters must be at least 30 seconds long",
 )
 
-PRISTINE_SQL = """
-    v.state = 'completed' AND COALESCE(v.duration_seconds, 0) > 0
+ELIGIBLE_VIDEO_STATE_SQL = f"""
+    (v.state = 'completed' OR (
+        :allow_caption_only AND v.caption_ingest_state = 'completed'
+        AND EXISTS ({CAPTION_SEGMENT_SQL})
+    ))
+"""
+
+PRISTINE_SQL = f"""
+    {ELIGIBLE_VIDEO_STATE_SQL} AND COALESCE(v.duration_seconds, 0) > 0
     AND COALESCE(v.title,'') NOT ILIKE '%NO STREAM TODAY%'
     AND EXISTS (
         SELECT 1 FROM transcript_blocks tb WHERE tb.video_id=v.id
         UNION ALL SELECT 1 FROM segments s WHERE s.video_id=v.id
-        UNION ALL SELECT 1 FROM youtube_transcripts yt
-          JOIN youtube_segments ys ON ys.youtube_transcript_id=yt.id WHERE yt.video_id=v.id
+        UNION ALL {CAPTION_SEGMENT_SQL}
     )
     AND NOT EXISTS (SELECT 1 FROM archive_video_chapters c WHERE c.video_id=v.id)
     AND NOT EXISTS (SELECT 1 FROM archive_label_assignments a
@@ -46,13 +57,23 @@ PRISTINE_SQL = """
 """
 
 
-def params(model: str) -> dict[str, Any]:
-    return {"model": model, "prompt": PROMPT_VERSION, "max_attempts": MAX_ATTEMPTS}
+def params(model: str, allow_caption_only: bool = False) -> dict[str, Any]:
+    return {
+        "model": model,
+        "prompt": PROMPT_VERSION,
+        "max_attempts": MAX_ATTEMPTS,
+        "allow_caption_only": allow_caption_only,
+    }
 
 
-def discover_jobs(db: Any, model: str) -> int:
+def discover_jobs(db: Any, model: str, *, allow_caption_only: bool = False) -> int:
     """First scan is backfill; later discoveries are priority arrivals."""
-    values = params(model)
+    if model == "free-v1":
+        # Expire draft payloads even when their recording remains parked.
+        # Retain the request and its original capacity charge for auditing.
+        db.execute(text("""UPDATE archive_free_requests SET result=NULL,fingerprint=NULL
+            WHERE fingerprint IS NOT NULL AND started_at<=now()-interval '7 days'"""))
+    values = params(model, allow_caption_only)
     initialized = db.execute(
         text("""
             INSERT INTO archive_enrichment_queue_state(model,prompt) VALUES (:model,:prompt)
@@ -80,6 +101,7 @@ def discover_jobs(db: Any, model: str) -> int:
                 SELECT count(*)::integer failures,max(r.finished_at) last_failure
                   FROM archive_extraction_runs r WHERE r.video_id=v.id
                   AND r.model_name=:model AND r.prompt_version=:prompt AND r.status='failed'
+                  AND {NOT_DEFERRED_SQL}
               ) h
              WHERE NOT EXISTS (SELECT 1 FROM archive_enrichment_jobs j
                  WHERE j.video_id=v.id AND j.model=:model AND j.prompt=:prompt)
@@ -143,7 +165,10 @@ def reconcile_input_run(db: Any, model: str, run_id: str) -> dict[str, Any]:
     )
     if job["status"] not in ("retry", "parked") or str(job["last_run_id"]) != run_id:
         raise ValueError("run is not the latest inactive queue attempt")
-    if not db.execute(text(f"SELECT ({PRISTINE_SQL}) FROM videos v WHERE id=:video_id"), values).scalar_one():
+    if not db.execute(
+        text(f"SELECT ({PRISTINE_SQL}) FROM videos v WHERE id=:video_id"),
+        {**values, "allow_caption_only": True},
+    ).scalar_one():
         raise ValueError("existing review work is protected")
     try:
         preflight_video(db, str(row["video_id"]), 5_400_000)
@@ -235,8 +260,10 @@ def queue_status(db: Any, model: str) -> dict[str, Any]:
     }
 
 
-def next_job(db: Any, model: str, max_window_ms: int = 5_400_000) -> dict[str, Any]:
-    values = params(model)
+def next_job(
+    db: Any, model: str, max_window_ms: int = 5_400_000, *, allow_caption_only: bool = False
+) -> dict[str, Any]:
+    values = params(model, allow_caption_only)
     paused = db.execute(
         text("SELECT paused_reason FROM archive_enrichment_queue_state WHERE model=:model AND prompt=:prompt"),
         values,
@@ -287,17 +314,22 @@ def next_job(db: Any, model: str, max_window_ms: int = 5_400_000) -> dict[str, A
             FROM videos v WHERE v.id=j.video_id AND j.model=:model AND j.prompt=:prompt
               AND j.status IN ('pending','retry') AND NOT ({PRISTINE_SQL})
         """),
-        values,
+        {**values, "allow_caption_only": True},
     )
     row = (
         db.execute(
-            text("""
+            text(f"""
             SELECT j.video_id,j.attempts FROM archive_enrichment_jobs j
             JOIN videos v ON v.id=j.video_id
             WHERE j.model=:model AND j.prompt=:prompt AND j.status IN ('pending','retry')
               AND j.available_at<=now() AND j.attempts<:max_attempts
+              AND {ELIGIBLE_VIDEO_STATE_SQL}
               AND (CAST(:recovery_video AS uuid) IS NULL OR j.video_id=CAST(:recovery_video AS uuid))
-            ORDER BY CASE WHEN j.status='retry' THEN 2 WHEN j.new_arrival THEN 0 ELSE 1 END,
+            ORDER BY CASE WHEN j.model='free-v1' AND j.status='retry' AND EXISTS (
+                            SELECT FROM archive_free_requests w WHERE w.video_id=j.video_id
+                              AND w.started_at>now()-interval '7 days' AND w.fingerprint IS NOT NULL
+                              AND (w.result IS NOT NULL OR w.reason='output_exhausted')
+                        ) THEN -1 WHEN j.status='retry' THEN 2 WHEN j.new_arrival THEN 0 ELSE 1 END,
                      v.uploaded_at DESC NULLS LAST,v.created_at DESC,v.id
             LIMIT 1 FOR UPDATE OF j SKIP LOCKED
         """),
@@ -314,7 +346,7 @@ def next_job(db: Any, model: str, max_window_ms: int = 5_400_000) -> dict[str, A
         return {"status": "idle"}
     video_id = str(row["video_id"])
     try:
-        preflight_video(db, video_id, max_window_ms)
+        preflight_video(db, video_id, min(max_window_ms, FREE_WINDOW_MS) if model == "free-v1" else max_window_ms)
     except IneligibleEnrichmentInputError as exc:
         reason = f"transcript_input:{exc}"
         db.execute(
@@ -343,27 +375,42 @@ def finish_job(db: Any, model: str, video_id: str, outcome: dict[str, Any]) -> N
     reason = None if status == "completed" else outcome.get("reason", status)
     quarantine = False
     if status == "failed" and reason == "provider_failure" and outcome.get("metrics", {}).get("run_id"):
-        # Only a durably accounted transport-uncertain failure can continue
-        # unrelated work. Never trust caller-supplied flags or lose its reserve.
-        quarantine = db.execute(
+        # Trust only the matching persisted failure, never flags from the
+        # caller. A free output rejection must have verified, zero-cost usage.
+        local_reason = db.execute(
             text("""
-                SELECT EXISTS (SELECT 1 FROM archive_extraction_runs r
+                SELECT CASE
+                    WHEN r.model_name='free-v1'
+                      AND r.metrics->'provider_failure' IN (
+                          jsonb_build_object('free_output','invalid_output'),
+                          jsonb_build_object('free_output','output_exhausted'))
+                      AND r.metrics->'cost_usd'='0'::jsonb
+                      AND NOT (r.metrics ?| ARRAY['cost_reservation_usd','stop_free_queue'])
+                      AND jsonb_typeof(r.metrics->'prompt_tokens')='number'
+                      AND r.metrics->'prompt_tokens'>'0'::jsonb
+                      AND jsonb_typeof(r.metrics->'completion_tokens')='number'
+                      AND r.metrics->'completion_tokens'>'0'::jsonb
+                    THEN 'free_output_rejected'
+                    WHEN r.error='OpenRouter request outcome uncertain: transport response unavailable'
+                      AND r.metrics->'provider_failure'->>'error_code'='transport_uncertain'
+                      AND r.metrics->'provider_failure'->'usage_reported'='false'::jsonb
+                      AND r.metrics->'provider_failure'->'transient'='false'::jsonb
+                      AND CASE WHEN jsonb_typeof(r.metrics->'cost_reservation_usd')='number'
+                          THEN (r.metrics->>'cost_reservation_usd')::numeric>0 ELSE false END
+                    THEN 'transport_uncertain_quarantined'
+                END
+                FROM archive_extraction_runs r
                 WHERE r.id=CAST(:run_id AS uuid) AND r.video_id=:video_id
                   AND r.model_name=:model AND r.prompt_version=:prompt AND r.status='failed'
-                  AND r.error='OpenRouter request outcome uncertain: transport response unavailable'
-                  AND r.metrics->'provider_failure'->>'error_code'='transport_uncertain'
-                  AND r.metrics->'provider_failure'->'usage_reported'='false'::jsonb
-                  AND r.metrics->'provider_failure'->'transient'='false'::jsonb
-                  AND CASE WHEN jsonb_typeof(r.metrics->'cost_reservation_usd')='number'
-                      THEN (r.metrics->>'cost_reservation_usd')::numeric>0 ELSE false END
                   AND NOT EXISTS (SELECT 1 FROM archive_video_chapters c WHERE c.video_id=r.video_id)
                   AND NOT EXISTS (SELECT 1 FROM archive_label_assignments a
-                      WHERE a.video_id=r.video_id AND a.source='llm'))
+                      WHERE a.video_id=r.video_id AND a.source='llm')
             """),
             {**params(model), "video_id": video_id, "run_id": outcome["metrics"]["run_id"]},
-        ).scalar_one()
-        if quarantine:
-            reason = "transport_uncertain_quarantined"
+        ).scalar_one_or_none()
+        if local_reason:
+            quarantine = True
+            reason = local_reason
     if status == "failed" and reason == "failed" and outcome.get("metrics", {}).get("run_id"):
         quality_rejection = db.execute(
             text("""
@@ -386,10 +433,10 @@ def finish_job(db: Any, model: str, video_id: str, outcome: dict[str, Any]) -> N
             UPDATE archive_enrichment_jobs
                SET status=CASE WHEN :outcome='completed' THEN 'completed'
                                WHEN :quarantine THEN 'parked'
-                               WHEN :outcome='credit_exhausted' THEN 'retry'
+                               WHEN :outcome IN ('credit_exhausted','deferred') THEN 'retry'
                                WHEN attempts>=:max_attempts THEN 'parked' ELSE 'retry' END,
-                   attempts=attempts-CASE WHEN :outcome='credit_exhausted' THEN 1 ELSE 0 END,
-                   available_at=now()+CASE WHEN attempts<=1 THEN interval '15 minutes' ELSE interval '1 hour' END,
+                   attempts=attempts-CASE WHEN :outcome IN ('credit_exhausted','deferred') THEN 1 ELSE 0 END,
+                   available_at=now()+CASE WHEN :outcome='deferred' THEN make_interval(secs=>:delay) WHEN attempts<=1 THEN interval '15 minutes' ELSE interval '1 hour' END,
                    last_run_id=CAST(:run_id AS uuid),reason=:reason,updated_at=clock_timestamp()
              WHERE video_id=:video_id AND model=:model AND prompt=:prompt AND status='running'
         """),
@@ -397,6 +444,7 @@ def finish_job(db: Any, model: str, video_id: str, outcome: dict[str, Any]) -> N
             **params(model),
             "video_id": video_id,
             "outcome": status,
+            "delay": outcome.get("metrics", {}).get("deferred_seconds", 0),
             "run_id": outcome.get("metrics", {}).get("run_id"),
             "reason": reason,
             "quarantine": quarantine,
@@ -438,7 +486,7 @@ def finish_job(db: Any, model: str, video_id: str, outcome: dict[str, Any]) -> N
                 text("""
             SELECT status FROM archive_enrichment_jobs j WHERE model=:model AND prompt=:prompt
             AND (status='completed' OR (status IN ('retry','parked')
-                AND reason IN ('failed','transport_uncertain_quarantined')))
+                AND reason IN ('failed','transport_uncertain_quarantined','free_output_rejected')))
             AND NOT EXISTS (SELECT 1 FROM archive_extraction_runs r
                 WHERE r.id=j.last_run_id AND r.video_id=j.video_id
                   AND r.model_name=j.model AND r.prompt_version=j.prompt
@@ -508,9 +556,10 @@ def requeue_run(db: Any, model: str, run_id: str) -> dict[str, Any]:
     if active:
         raise ValueError("active, completed, or exhausted queue work prevents requeue")
     attempts = db.execute(
-        text("""
-        SELECT count(*) FROM archive_extraction_runs WHERE video_id=:video_id
+        text(f"""
+        SELECT count(*) FROM archive_extraction_runs r WHERE video_id=:video_id
         AND model_name=:model AND prompt_version=:prompt AND status IN ('completed','failed')
+        AND {NOT_DEFERRED_SQL}
     """),
         values,
     ).scalar_one()
@@ -562,13 +611,13 @@ def requeue_run(db: Any, model: str, run_id: str) -> dict[str, Any]:
     )
     db.execute(text("DELETE FROM archive_video_chapters WHERE video_id=:video_id AND run_id=:run_id"), values)
     db.execute(
-        text("""
+        text(f"""
         INSERT INTO archive_enrichment_jobs(video_id,model,prompt,status,attempts,reason)
         SELECT :video_id,:model,:prompt,
                CASE WHEN count(*)>=:max_attempts THEN 'parked' ELSE 'retry' END,
                count(*)::integer,'explicit_technical_requeue'
-        FROM archive_extraction_runs WHERE video_id=:video_id AND model_name=:model
-          AND prompt_version=:prompt AND status IN ('completed','failed')
+        FROM archive_extraction_runs r WHERE video_id=:video_id AND model_name=:model
+          AND prompt_version=:prompt AND status IN ('completed','failed') AND {NOT_DEFERRED_SQL}
         ON CONFLICT (video_id,model,prompt) DO UPDATE
             SET status='retry',available_at=now(),reason='explicit_technical_requeue',updated_at=now()
             WHERE archive_enrichment_jobs.status IN ('pending','retry','parked')

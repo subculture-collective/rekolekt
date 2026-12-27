@@ -1012,6 +1012,9 @@ class VideoInfo(BaseModel):
     category: Optional[str] = Field(None, description="Video category")
     has_whisper_transcript: bool = Field(False, description="Whether Whisper transcript segments exist")
     has_youtube_transcript: bool = Field(False, description="Whether YouTube captions exist")
+    content_start_ms: Optional[int] = Field(
+        None, description="Where the broadcast starts after pre-show music; set only when known, on single-video reads"
+    )
     people: List[ArchivePerson] = Field(default_factory=list, description="Assigned people")
     tags: List[ArchiveVideoTag] = Field(default_factory=list, description="Assigned tags")
 

@@ -8,6 +8,15 @@ from .enrichment_exporter import export_enrichment_input
 from .enrichment_runner import EpisodeInput
 from .openrouter_enrichment import _balanced_episode_windows
 
+FREE_WINDOW_MS = 30 * 60_000
+
+
+def enrichment_window_ms(config: Any) -> int:
+    configured = int(getattr(config, "ARCHIVE_ENRICHMENT_MAX_WINDOW_MINUTES", 90) * 60_000)
+    if getattr(config, "ARCHIVE_ENRICHMENT_PROVIDER", None) == "free":
+        return min(configured, FREE_WINDOW_MS)
+    return configured
+
 
 class IneligibleEnrichmentInputError(ValueError):
     """Known source-data defect; never a provider attempt or systemic error."""

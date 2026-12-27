@@ -9,13 +9,13 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from .. import crud
 from ..archive.chapter_review import list_chapter_candidate_sets, review_chapter_set
-from ..archive.discovery import build_discovery_page
+from ..archive.discovery import discover_archive
 from ..archive.enrichment_service import enrich_video_candidates
+from ..archive.entity_sql import LABEL_FAMILY
 from ..archive.intelligence import get_archive_intelligence, get_archive_period_options
 from ..archive.intelligence_repository import (
     create_named_period,
     list_named_periods_admin,
-    published_label_cards_for_period,
     refresh_named_period_stats,
     refresh_named_period_stats_for_slug,
     seed_named_periods,
@@ -297,18 +297,18 @@ def _insert_label_feedback(
     new_value: dict[str, Any],
     reason: str | None,
     user: Any,
-) -> None:
+):
     # Editorial routes/tooling use this helper; machine enrichment records its
     # own feedback without this marker. Keep actorless editorial actions distinct.
     if action in {"approve", "publish"}:
         new_value = {**new_value, "review_origin": "editorial"}
-    db.execute(
+    return db.execute(
         text("""
             INSERT INTO archive_label_feedback (
                 label_id, assignment_id, action, old_value, new_value, reason, user_id, created_at
             ) VALUES (
                 :label_id, :assignment_id, :action, CAST(:old_value AS jsonb), CAST(:new_value AS jsonb), :reason, :user_id, now()
-            )
+            ) RETURNING id
             """),
         {
             "label_id": None if label_id is None else str(label_id),
@@ -336,6 +336,8 @@ def _review_label_action(db, label_id: uuid.UUID, payload: ArchiveLabelReviewAct
         "canonical_id": None if label.get("canonical_id") is None else str(label["canonical_id"]),
     }
 
+    if label["status"] == "merged":
+        raise ValidationError("Undo the merge before editing this label")
     if action in {"approve", "publish"}:
         new_status = "published"
         db.execute(
@@ -433,10 +435,17 @@ def _review_assignment_action(
             {"assignment_id": str(assignment_id)},
         )
         db.execute(
-            text("UPDATE archive_labels SET status = 'published', updated_at = now() WHERE id = :label_id"),
+            text("""
+                UPDATE archive_labels SET status = 'published', updated_at = now()
+                WHERE id = :label_id AND status <> 'merged'
+            """),
             {"label_id": str(label_id)},
         )
-        new_value = {**old_value, "status": "admin_approved", "label_status": "published"}
+        new_value = {
+            **old_value,
+            "status": "admin_approved",
+            "label_status": "merged" if assignment["label_status"] == "merged" else "published",
+        }
     elif action == "reject":
         db.execute(
             text(
@@ -453,10 +462,17 @@ def _review_assignment_action(
             {"assignment_id": str(assignment_id)},
         )
         db.execute(
-            text("UPDATE archive_labels SET status = 'published', updated_at = now() WHERE id = :label_id"),
+            text("""
+                UPDATE archive_labels SET status = 'published', updated_at = now()
+                WHERE id = :label_id AND status <> 'merged'
+            """),
             {"label_id": str(label_id)},
         )
-        new_value = {**old_value, "status": "auto_published", "label_status": "published"}
+        new_value = {
+            **old_value,
+            "status": "auto_published",
+            "label_status": "merged" if assignment["label_status"] == "merged" else "published",
+        }
     elif action == "hide":
         db.execute(
             text(
@@ -525,11 +541,13 @@ def archive_discovery(
     kind: Literal["topics", "moments"] = Query(...),
     limit: int = Query(12, ge=1, le=50),
     cursor: str | None = Query(None, description="Opaque cursor returned by the previous page"),
+    q: str | None = Query(None, max_length=120, description="Filter topic labels, slugs, and active aliases"),
     db=Depends(get_db),
 ):
-    cards = published_label_cards_for_period(db, limit=101)
+    if kind == "moments" and q and q.strip():
+        raise HTTPException(status_code=422, detail="q is supported for topic discovery")
     try:
-        return build_discovery_page(cards, kind=kind, limit=limit, cursor=cursor)
+        return discover_archive(db, kind=kind, limit=limit, cursor=cursor, query=q)
     except CursorError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -911,7 +929,7 @@ def admin_list_archive_label_assignments(
     db=Depends(get_db),
     user=Depends(require_role(ROLE_ADMIN)),
 ):
-    clauses = ["a.label_id = :label_id"]
+    clauses = ["l.id = :label_id"]
     params: dict[str, Any] = {"label_id": str(label_id), "limit": limit, "offset": offset}
     if status:
         clauses.append("a.status = :status")
@@ -940,9 +958,9 @@ def admin_list_archive_label_assignments(
                     l.confidence_score AS label_confidence_score,
                     l.description AS label_description
                 FROM archive_label_assignments AS a
-                JOIN archive_labels AS l ON l.id = a.label_id
+                JOIN archive_labels AS l ON a.label_id IN ({LABEL_FAMILY})
                 WHERE {' AND '.join(clauses)}
-                ORDER BY a.updated_at DESC, a.confidence_score DESC
+                ORDER BY a.updated_at DESC, a.id
                 LIMIT :limit OFFSET :offset
                 """),
             params,
@@ -963,6 +981,14 @@ def admin_review_archive_label(
     db=Depends(get_db),
     user=Depends(require_role(ROLE_ADMIN)),
 ):
+    if payload.action == "merge" and payload.target_label_id is not None:
+        from .archive_editorial import EntityMerge, merge_entity
+
+        return merge_entity(label_id, EntityMerge(target_id=payload.target_label_id, reason=payload.reason), db, user)
+    if payload.action == "rename" and payload.label:
+        from .archive_editorial import EntityUpdate, update_entity
+
+        return update_entity(label_id, EntityUpdate(label=payload.label, reason=payload.reason), db, user)
     label = _review_label_action(db, label_id, payload, user)
     db.commit()
     invalidate_cache_pattern("video:*")

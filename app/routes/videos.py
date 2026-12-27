@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from .. import crud, transcript_corrections
 from ..archive.product_intelligence import quoted_moments, related_episodes
+from ..archive.stream_start import trim_chapters
 from ..archive.video_chapters import build_grounded_chapters
 from ..audit import ACTION_USER_DATA_DELETION, write_audit_from_request
 from ..db import get_db
@@ -515,6 +516,7 @@ def get_video_chapters(video_id: uuid.UUID, db=Depends(get_db)):
             for block in build_transcript_blocks(segments)
         ]
 
+    content_start = int(dict(video).get("content_start_ms") or 0)
     persisted_rows = (
         db.execute(
             text("""
@@ -531,7 +533,7 @@ def get_video_chapters(video_id: uuid.UUID, db=Depends(get_db)):
     )
     if persisted_rows:
         chapters = []
-        for row in persisted_rows:
+        for row in trim_chapters([dict(row) for row in persisted_rows], content_start):
             chapter = dict(row)
             raw_evidence = chapter.get("evidence") or []
             if isinstance(raw_evidence, str):
@@ -575,7 +577,7 @@ def get_video_chapters(video_id: uuid.UUID, db=Depends(get_db)):
 
     duration_seconds = dict(video).get("duration_seconds")
     chapters = build_grounded_chapters(
-        blocks,
+        [block for block in blocks if int(block["end_ms"]) > content_start],
         duration_ms=int(duration_seconds * 1000) if duration_seconds else None,
     )
     return VideoChaptersResponse(

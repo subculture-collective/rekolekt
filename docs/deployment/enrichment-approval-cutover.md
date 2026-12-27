@@ -68,7 +68,7 @@ these counts are evidence expectations, not broad delete criteria.
 
 The separately completed one-video cleanup removed those 12 chapters and 10 LLM
 assignments plus 421 deterministic assignments for that video only. Its verified
-snapshot is `deploy-backups/one-video-generated-cleanup-iv4g522y` on Almaz. Remaining
+snapshot is `deploy-backups/one-video-generated-cleanup-iv4g522y` on the production server. Remaining
 legacy cleanup expectations are 21,967 chapters and 19,598 LLM assignments. Preserve
 its 22 audit rows and recovery snapshot; no shared label was removed or unhidden.
 

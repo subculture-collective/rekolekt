@@ -127,7 +127,11 @@ def approve_run(db: Any, run_id: str, *, model: str | None = None) -> dict[str, 
     hidden_ids = {label["id"] for label in labels if label["status"] == "hidden"}
     # Values the label quality policy marked for review stay candidates for an
     # editor. Publish a candidate label only when an approved assignment uses it.
-    held_ids = {a["id"] for a in assignments if (a["component_scores"] or {}).get("quality_review") == 1}
+    held_ids = {
+        a["id"]
+        for a in assignments
+        if (a["component_scores"] or {}).get("quality_review") == 1 or a["unit_type"] == "chapter"
+    }
     approved_label_ids = {a["label_id"] for a in assignments if a["id"] not in held_ids}
     labels_to_publish = [
         label for label in labels if label["status"] == "candidate" and label["id"] in approved_label_ids

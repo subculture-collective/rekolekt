@@ -5,7 +5,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.archive.labeling.normalization import is_junk_phrase, normalized_alias, slugify_label
+from app.archive.labeling.normalization import is_junk_phrase, is_safe_entity_alias, normalized_alias, slugify_label
 
 ASSIGNMENT_SOURCES = {
     "alias",
@@ -195,8 +195,9 @@ def resolve_existing_label(db, label: str) -> dict[str, Any] | None:
         matches = (
             db.execute(
                 text("""
-                SELECT DISTINCT label_id FROM archive_label_aliases
-                WHERE normalized_alias = :alias AND status = 'active' AND NOT is_ambiguous
+                SELECT l.id, l.label, l.kind, a.is_ambiguous
+                FROM archive_label_aliases a JOIN archive_labels l ON l.id = a.label_id
+                WHERE a.normalized_alias = :alias AND a.status = 'active'
                 LIMIT 2
                 """),
                 {"alias": alias},
@@ -207,6 +208,9 @@ def resolve_existing_label(db, label: str) -> dict[str, Any] | None:
         if len(matches) != 1:
             return None
         row = matches[0]
+        _, canonical_name, kind, is_ambiguous = row
+        if is_ambiguous or not is_safe_entity_alias(alias, canonical_name, kind):
+            return None
     label_id = _extract_id(row)
     seen: set[str] = set()
     while label_id not in seen:
@@ -289,15 +293,10 @@ def insert_assignment(
                 evidence = EXCLUDED.evidence,
                 evidence_count = EXCLUDED.evidence_count,
                 component_scores = EXCLUDED.component_scores,
-                publish_tier = CASE
-                    WHEN archive_label_assignments.status = 'rejected' THEN archive_label_assignments.publish_tier
-                    ELSE EXCLUDED.publish_tier
-                END,
-                status = CASE
-                    WHEN archive_label_assignments.status = 'rejected' THEN 'rejected'
-                    ELSE EXCLUDED.status
-                END,
+                publish_tier = EXCLUDED.publish_tier,
+                status = EXCLUDED.status,
                 updated_at = now()
+            WHERE archive_label_assignments.status NOT IN ('admin_approved', 'rejected', 'shadow')
             """),
         {
             "label_id": label_id,
