@@ -87,7 +87,7 @@ def _ingest_available_captions_impl(
         try:
             video_repo.mark_caption_running(str(vid))
             logger.info("Fetching YouTube captions for video %s (yid=%s)", vid, yid)
-            res = normalize_caption_result(fetch_caption_func(yid))
+            res = normalize_caption_result(fetch_caption_func(str(yid)))
             if not res:
                 logger.info("No auto captions for %s", yid)
                 video_repo.mark_caption_unavailable(str(vid))

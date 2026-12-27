@@ -10,7 +10,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import SessionTransaction
+from sqlalchemy.orm import Session, SessionTransaction
 
 from .audit import ACTION_BOOTSTRAP_ADMIN_PROMOTED, write_audit_event
 from .auth.providers import ProviderProfile
@@ -62,7 +62,7 @@ class PreparedAccountDeletion:
     """Unforgeable capability bound to one live session transaction."""
 
     _user_id: str
-    _session: object
+    _session: Session
     _transaction: SessionTransaction
     _token: object
 
