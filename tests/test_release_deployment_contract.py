@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = ROOT / "scripts" / "release_preflight.py"
@@ -176,16 +177,22 @@ def test_release_manifest_is_ignored_by_git_and_docker() -> None:
 
 
 def test_patched_runtime_dependency_pins_match_all_release_inputs() -> None:
-    required = {
-        "Authlib==1.9.4",
-        "python-dotenv==1.2.2",
-        "requests==2.34.2",
-        "yt-dlp==2026.12.12",
-        "yt-dlp-ejs==0.9.0",
+    oldest_patched = {
+        "Authlib": "1.9.4",
+        "python-dotenv": "1.2.2",
+        "requests": "2.34.2",
+        "yt-dlp": "2026.12.12",
+        "yt-dlp-ejs": "0.9.0",
     }
-    for dependency_file in ("requirements.txt", "requirements-api.txt", "constraints.txt"):
-        pins = set((ROOT / dependency_file).read_text(encoding="utf-8").splitlines())
-        assert required <= pins, f"{dependency_file} is missing a patched runtime pin"
+    dependency_files = ("requirements.txt", "requirements-api.txt", "constraints.txt")
+    pins = [
+        dict(line.split("==", 1) for line in (ROOT / name).read_text(encoding="utf-8").splitlines() if "==" in line)
+        for name in dependency_files
+    ]
+    for package, minimum in oldest_patched.items():
+        versions = {file_pins.get(package) for file_pins in pins}
+        assert len(versions) == 1 and None not in versions, f"{package} differs between {dependency_files}: {versions}"
+        assert Version(versions.pop()) >= Version(minimum), f"{package} is older than the patched release"
 
 
 def test_ingest_image_applies_available_base_security_updates() -> None:

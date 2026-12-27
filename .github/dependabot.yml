@@ -48,6 +48,74 @@ updates:
       - dependency-name: "cuda-toolkit"
       - dependency-name: "cuda-bindings"
       - dependency-name: "nvidia-*"
+      # Packages that only the speech runtime installs. Mirror CI does not
+      # transcribe audio, and several must match the pins above. Listing the
+      # update types keeps Dependabot's security updates for them.
+      - {dependency-name: "aiohappyeyeballs", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "aiohttp", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "aiosignal", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "asteroid-filterbanks", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "attrs", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "av", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "coloredlogs", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "colorlog", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "contourpy", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "cycler", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "einops", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "filelock", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "flatbuffers", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "fonttools", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "frozenlist", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "fsspec", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "googleapis-common-protos", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "grpcio", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "hf-xet", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "huggingface-hub", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "humanfriendly", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "jinja2", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "joblib", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "julius", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "kiwisolver", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "lightning-utilities", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "llvmlite", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "markdown-it-py", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "matplotlib", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "mdurl", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "more-itertools", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "mpmath", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "multidict", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "networkx", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "numba", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "opentelemetry*", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "optuna", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "pandas", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "primepy", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "propcache", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "protobuf", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "pyannote*", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "pygments", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "pyparsing", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "python-dateutil", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "pytorch-metric-learning", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "pytz", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "regex", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "rich", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "safetensors", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "scikit-learn", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "scipy", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "setuptools", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "six", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "sortedcontainers", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "soundfile", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "sympy", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "threadpoolctl", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "tiktoken", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "tokenizers", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "torch*", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "tqdm", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "triton", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "tzdata", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
+      - {dependency-name: "yarl", update-types: ["version-update:semver-minor", "version-update:semver-patch"]}
 
   # JavaScript SDK dependencies
   - package-ecosystem: "npm"

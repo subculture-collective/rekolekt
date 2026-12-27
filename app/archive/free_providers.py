@@ -261,7 +261,7 @@ def generate_free_json(
     provider = "Decart" if route == "glm-5.3" else "Cloudflare Workers AI"
     metrics = payload.get("usage")
     usage = metrics if isinstance(metrics, dict) else {}
-    raw_cost = usage.get("cost", None if route == "glm-5.3" else 0)
+    raw_cost: Any = usage.get("cost", None if route == "glm-5.3" else 0)
     valid_cost = type(raw_cost) in (int, float) and math.isfinite(raw_cost) and raw_cost >= 0
     cost = float(raw_cost) if valid_cost else 0.0
     tokens = [usage.get(name) for name in ("prompt_tokens", "completion_tokens")]
