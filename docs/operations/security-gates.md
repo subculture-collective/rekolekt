@@ -3,7 +3,9 @@
 Transcript Archive blocks releases on reachable dependency advisories and high-severity
 Python SAST findings. The canonical runtime gate uses Python 3.11.
 
-Run the focused gates locally with no advisory suppressions:
+Run the focused gates locally. While an exception is active, add the arguments
+printed by `check_security_exceptions.py --pip-audit-args` to the pip-audit
+commands; without them, the audit reports the excepted advisory:
 
 ```bash
 rtk proxy python scripts/check_security_exceptions.py
@@ -24,6 +26,27 @@ separately; package-type scanning is conservative and is not described as
 reachability analysis. Bandit blocks
 high-severity findings with medium-or-higher confidence. The mypy baseline and
 backend test coverage gates also run in `make verify`.
+
+## Active exception: Pillow ImageMath (`GHSA-rr9w-vmjp-9cg9`)
+
+- Package and path: Pillow 13.0.0, pinned in `constraints.txt` and
+  `requirements-api.txt`. Matplotlib and ReportLab also depend on it.
+- Advisory: moderate, also `CVE-2026-137940`. An `ImageMath` integer division or
+  modulo of a crafted mode-`I` image by `-1` crashes the process. It affects
+  every release up to 13.0.0, the newest one. The
+  [upstream fix](https://github.com/python-pillow/Pillow/pull/10641) is merged
+  and unreleased; Pillow's 13.1.0 milestone is due January 2, 2027.
+- Reachability, checked December 27, 2026: no source file in `app/`, `worker/` or
+  `scripts/` mentions `ImageMath`, and in the installed CPU verification
+  environment only Pillow's own module does. The API uses Pillow in
+  `app/routes/passages.py` to draw a new RGB image and does not open images there.
+- Compensating control: `scripts/check_security_exceptions.py` fails verification
+  if `app/` or `worker/` calls anything in `PIL.ImageMath`.
+- Owner: backend maintainers
+- Approved by the operator: December 27, 2026
+- Expires: January 16, 2027 UTC. Verification fails from that date.
+- Required action: upgrade to Pillow 13.1.0 when it is released and remove the
+  exception in the same change.
 
 ## October 3: npm gates removed with the frontend
 
