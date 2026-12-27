@@ -43,7 +43,7 @@ backend test coverage gates also run in `make verify`.
 - Compensating control: `scripts/check_security_exceptions.py` fails verification
   if `app/` or `worker/` calls anything in `PIL.ImageMath`.
 - Owner: backend maintainers
-- Approved: PENDING
+- Approved by the operator: December 27, 2026
 - Expires: January 16, 2027 UTC. Verification fails from that date.
 - Required action: upgrade to Pillow 13.1.0 when it is released and remove the
   exception in the same change.
