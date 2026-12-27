@@ -17,9 +17,16 @@ class SecurityException:
     forbidden_call: str
 
 
-# Both historical ML exceptions expired. Scan without suppressions; an
-# unavailable compatible wheel is a release blocker, not an implicit renewal.
-EXCEPTIONS: tuple[SecurityException, ...] = ()
+# Every entry needs the record described in docs/operations/security-gates.md.
+# An expired entry fails the gate; it is never renewed implicitly.
+EXCEPTIONS: tuple[SecurityException, ...] = (
+    # No fixed Pillow release exists yet. Remove this entry with the 13.1.0 upgrade.
+    SecurityException(
+        advisory_id="GHSA-rr9w-vmjp-9cg9",
+        expires_on=date(2027, 1, 16),
+        forbidden_call="PIL.ImageMath",
+    ),
+)
 
 
 def _import_aliases(tree: ast.AST) -> dict[str, str]:
@@ -51,7 +58,7 @@ def _call_name(node: ast.expr, aliases: dict[str, str]) -> str | None:
 
 
 def reachable_calls(paths: Iterable[Path]) -> list[str]:
-    forbidden = {exception.forbidden_call for exception in EXCEPTIONS}
+    forbidden = tuple(exception.forbidden_call for exception in EXCEPTIONS)
     findings: list[str] = []
     for root in paths:
         for path in root.rglob("*.py"):
@@ -60,7 +67,7 @@ def reachable_calls(paths: Iterable[Path]) -> list[str]:
             for node in ast.walk(tree):
                 if isinstance(node, ast.Call):
                     name = _call_name(node.func, aliases)
-                    if name in forbidden:
+                    if name and any(name == item or name.startswith(f"{item}.") for item in forbidden):
                         findings.append(f"{path}:{node.lineno}: {name}")
     return findings
 
